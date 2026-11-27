@@ -33,7 +33,7 @@ Terraform and Infrastructure as Code (IaC) optimization guidelines from Terramat
 
 ### terramate
 
-Terramate CLI, Cloud, and Catalyst best practices and usage guides. Contains 15+ rules across 8 categories for stack management, orchestration, code generation, and Cloud integration.
+Terramate CLI, Cloud, and Catalyst best practices and usage guides. Contains 24 rules across 8 categories for stack management, orchestration, code generation, Cloud integration, Catalyst, and CI/CD.
 
 **Use when:**
 
