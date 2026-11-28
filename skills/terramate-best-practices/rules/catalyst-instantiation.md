@@ -19,7 +19,7 @@ sed -i 's/acme-app-assets/acme-app-logs/' stacks/prod/s3/acme-app-logs/component
 
 ## Correct
 
-Describe the instance in a file and let Terramate generate everything else. The bundle's `scaffolding.path` defines where instance files live.
+Describe the instance in a file and let Terramate generate everything else. The bundle's `scaffolding.path` is where `terramate ui` and `terramate scaffold` write instance files. Use the same location for hand-written ones. Terramate loads an instance file from any directory.
 
 ```yaml
 # config/buckets/acme-app-assets.tm.yml

@@ -120,6 +120,8 @@ Conventions:
 - Run `terraform init` with `--parallel 1`, as the blueprints do. Validate, plan and apply can use a higher value.
 - Guard every step after the list step with `if: steps.list.outputs.stdout`. Scheduled drift checks run on all stacks and skip the list step.
 - Configure the GitHub trust in the Terramate Cloud organization settings and install the Terramate App for GitHub for rendered plan previews.
+- The workflows assume pull requests from branches of the same repository. For a fork, `ref: ${{ github.head_ref }}` names a branch that does not exist in the base repository, and no OIDC token is issued.
+- The workflows read the Terramate Cloud organization from `terramate.config.cloud.organization`, see `cloud-integration`. Alternatively set the `cloud_organization` input of the action.
 - The blueprints deploy when a pull request is merged into `main`. Use one workflow file each for preview, deployment and drift detection.
 - For Google Cloud use `google-github-actions/auth@v3` with a workload identity provider, for Azure use `azure/login@v3`.
 

@@ -150,7 +150,7 @@ terramate run -C stacks/prod/eks --include-all-dependencies --enable-sharing -- 
 
 ### Debugging
 
-- `terramate list --run-order` prints the selected stacks in execution order
+- `terramate list --run-order` prints the selected stacks in execution order, without stacks added by `wants`/`wanted_by`
 - `terramate run --dry-run -- <cmd>` shows what would run, including stacks added by `wants`/`wanted_by`
 - `terramate debug show metadata` prints `before`, `after`, `wants` and `wanted_by` per stack (Terramate 0.16.0 or later)
 - Cycles in `after`/`before` are reported as an error

@@ -168,7 +168,7 @@ terramate script tree             # where scripts are defined and inherited
 terramate script run --dry-run deploy
 ```
 
-Dry-run output shows the evaluated commands per stack:
+After two header lines, dry-run output shows one line per evaluated command:
 
 ```text
 /stacks/prod/vpc (script:0 job:0.0)> tofu init -lock-timeout=5m

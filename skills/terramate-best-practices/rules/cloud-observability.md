@@ -54,7 +54,7 @@ terramate run \
 **Benefits:**
 - Each stack has a current status: `healthy`, `drifted` or `failed`
 - Plan details feed the resource inventory and the policy checks
-- Failed deployments and new drift raise alerts assigned to the pull request author and approvers
+- Failed deployments raise alerts for the pull request author and approvers, new drift for the author of the last deployed pull request
 - Deployment history feeds the dashboard and its DORA metrics
 
 ## Additional Context
@@ -108,7 +108,7 @@ terramate script run --changed terraform deploy
 Guidance:
 - Use `--tofu-plan-file` for OpenTofu and add `--terragrunt` for Terragrunt. `--sync-preview` requires a plan file.
 - Synchronize deployments to all environments, including manual ones, so history and alerts are complete.
-- Expose `GITHUB_TOKEN` to synchronizing commands. The CLI uses it to link runs to pull requests, authors and reviewers.
+- Expose `GITHUB_TOKEN` to synchronizing commands. The CLI uses it to link runs to pull requests, authors and reviewers, and previews cannot be created without it.
 - Team members should link their GitHub, GitLab and Slack accounts in their Terramate Cloud profile. Alerts cannot be assigned to an unmapped user.
 - Install the Terramate App for Slack to deliver alerts as direct messages. A Slack webhook in the organization settings sends deployment and drift notifications to a channel.
 - Alerts resolve on their own when the stack becomes healthy again.

@@ -139,7 +139,7 @@ Other notes:
 - `generate_file` writes the content as is. It adds no "generated" header, so add one yourself in formats that support comments.
 - Without a header Terramate cannot recognise these files later. When you delete a `generate_file` block its files stay behind. Set `condition = false` first, run `terramate generate` to remove them, then delete the block.
 - A root-context label must not point into a stack directory. Use a stack-context block for files inside stacks.
-- `generate_file` supports the same `stack_filter`, `inherit` and `assert` options as `generate_hcl`.
+- In stack context `generate_file` supports the same `stack_filter`, `inherit` and `assert` options as `generate_hcl`. In root context `stack_filter` and `inherit` are schema errors. `assert` works in both.
 - Use `generate_hcl` for Terraform and other HCL files. It formats the output and keeps Terraform expressions intact.
 - Commit generated files, and never edit them by hand. `terramate generate` overwrites them.
 

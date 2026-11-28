@@ -102,7 +102,7 @@ terramate run --sync-drift-status --tofu-plan-file=drift.otplan --continue-on-er
 
 # Terragrunt
 terramate run --sync-drift-status --terraform-plan-file=drift.tfplan --terragrunt --continue-on-error \
-  -- terragrunt plan -out drift.tfplan -detailed-exitcode
+  -- terragrunt plan -out drift.tfplan -detailed-exitcode -lock=false
 ```
 
 Inspect and act on drift:

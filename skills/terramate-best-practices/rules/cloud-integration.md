@@ -29,7 +29,7 @@ stack {
 }
 ```
 
-**Problem:** A long-lived organization API key is stored as a secret although GitHub OIDC is available. No cloud organization is configured, so the CLI cannot select one for members of several organizations. The stack has no `id`. In CI this disables the sync with a warning and the apply runs unrecorded. Locally it is an error. The checkout has no history, so `--changed` cannot compare against the base.
+**Problem:** A long-lived organization API key is stored as a secret although GitHub OIDC is available. No cloud organization is configured. The organization is mandatory for all cloud features (Terramate 0.13.0 or later), so in CI the sync is disabled with a warning and locally the command fails. The stack has no `id`. In CI this disables the sync with a warning and the apply runs unrecorded. Locally it is an error. The checkout has no history, so `--changed` cannot compare against the base.
 
 ## Correct
 
@@ -95,7 +95,7 @@ Guidance:
 - Use `TMC_TOKEN` only where OIDC is unavailable, such as Bitbucket Pipelines or a container isolated from the runner. API keys are created by organization admins and shown once.
 - Never use a personal `terramate cloud login` session in automation.
 - `TM_CLOUD_ORGANIZATION` overrides `terramate.config.cloud.organization`. The `cloud_organization` input of `terramate-io/terramate-action` sets this variable.
-- Expose `GITHUB_TOKEN` to commands that sync, so the CLI can attach pull request and commit metadata.
+- Expose `GITHUB_TOKEN` to commands that sync, so the CLI can attach pull request and commit metadata. `--sync-preview` does not work without it.
 - Stack ids are case-insensitive and must be unique in the repository. `terramate create` generates a UUID for new stacks.
 - In CI, a Terramate Cloud problem (unreachable API, missing credential, a stack without `id`) does not fail the job. The CLI warns `disabling the cloud features` and runs the command without syncing. Search the job log for that warning when data is missing. Locally the same problems are errors, and `terramate cloud info` shows the session.
 - Data reaches Terramate Cloud through `terramate run --sync-deployment`, `--sync-preview` and `--sync-drift-status`, or through the matching `sync_*` command options in a script. There is no separate upload command.

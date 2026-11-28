@@ -176,7 +176,7 @@ terramate component create modules/sns-topic
 ```
 
 - The command needs a git remote named `origin`.
-- Review the result before use. Set `class` to a namespaced, versioned value, rename the generated `module "name"` label, replace the generated `source` (`//modules/...`) with `tm_source(".")` or a pinned remote source, and rewrite every `object({...})`, `optional(...)` or other Terraform-only type to `object` plus `attribute` blocks. The generated component does not pass `terramate generate` until then.
+- Review the result before use. Set `class` to a namespaced, versioned value, rename the generated `module "name"` label, replace the generated `source` (`//modules/...`) with `tm_source(".")` or a pinned remote source, and rewrite every `object({...})`, `optional(...)` or other Terraform-only type to `object` plus `attribute` blocks. `terramate generate` rejects the generated component only when an input has a Terraform-only type. With simple types it succeeds and writes `source = "//modules/..."` into the stack, which Terraform cannot resolve, so do not treat a passing generate as proof that the component is ready.
 
 ## References
 

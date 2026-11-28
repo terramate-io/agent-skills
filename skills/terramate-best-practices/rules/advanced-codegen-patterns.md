@@ -126,7 +126,7 @@ resource "aws_security_group" "this" {
 
 ### tm_dynamic
 
-Only valid inside the `content` block of `generate_hcl`.
+Only valid inside the `content` block of `generate_hcl` and in `.tmgen` files.
 - Block label: the type of block to generate. `labels = [...]` adds block labels.
 - `for_each`: list or map. Without it, a single block is generated.
 - `iterator`: name of the loop variable, with `.key` and `.value`. Defaults to the block label.
@@ -228,7 +228,7 @@ module "vpc" {
 }
 ```
 
-This generates `stacks/prod/vpc/main.tf` with `name = "prod-vpc"`, `version = "5.16.0"` and `cidr = var.cidr`. Globals cannot be defined in a `.tmgen` file. Define them in a `.tm.hcl` file.
+This generates `stacks/prod/vpc/main.tf` with `name = "prod-vpc"`, `version = "5.16.0"` and `cidr = var.cidr`. A `globals` block in a `.tmgen` file is not evaluated. It is copied into the generated file as is and no error is reported. Define globals in a `.tm.hcl` file.
 
 ### Debugging
 

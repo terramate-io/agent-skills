@@ -132,7 +132,7 @@ resource "aws_security_group" "this" {
 
 ### tm_dynamic
 
-Only valid inside the `content` block of `generate_hcl`.
+Only valid inside the `content` block of `generate_hcl` and in `.tmgen` files.
 - Block label: the type of block to generate. `labels = [...]` adds block labels.
 - `for_each`: list or map. Without it, a single block is generated.
 - `iterator`: name of the loop variable, with `.key` and `.value`. Defaults to the block label.
@@ -234,7 +234,7 @@ module "vpc" {
 }
 ```
 
-This generates `stacks/prod/vpc/main.tf` with `name = "prod-vpc"`, `version = "5.16.0"` and `cidr = var.cidr`. Globals cannot be defined in a `.tmgen` file. Define them in a `.tm.hcl` file.
+This generates `stacks/prod/vpc/main.tf` with `name = "prod-vpc"`, `version = "5.16.0"` and `cidr = var.cidr`. A `globals` block in a `.tmgen` file is not evaluated. It is copied into the generated file as is and no error is reported. Define globals in a `.tm.hcl` file.
 
 ### Debugging
 
@@ -427,7 +427,7 @@ terramate script tree             # where scripts are defined and inherited
 terramate script run --dry-run deploy
 ```
 
-Dry-run output shows the evaluated commands per stack:
+After two header lines, dry-run output shows one line per evaluated command:
 
 ```text
 /stacks/prod/vpc (script:0 job:0.0)> tofu init -lock-timeout=5m
@@ -493,7 +493,7 @@ define bundle stack "bucket" {
 }
 ```
 
-**Problem:** The stack path is fixed, so every instance targets the same stack. Terramate does not report the collision. Only one instance takes effect and the others are silently ignored. The class has no namespace or version, and the input has no `description` and no `prompt` block, so `terramate ui` does not offer it.
+**Problem:** The stack path is fixed, so every instance targets the same stack. Terramate does not report the collision. Only one instance takes effect and the others are silently ignored. The class has no namespace or version, and the input has no `description` and no `prompt` block with a `text`, so `terramate ui` does not offer it.
 
 ## Correct
 
@@ -605,7 +605,7 @@ Structure:
 
 Inputs:
 - Give every input a `type` and a `description`. An input without `default` is required.
-- `terramate ui` only shows inputs that have a `prompt` block. The block accepts `text`, `options`, `multiselect`, `multiline` and `condition`. The attribute form `prompt = "..."` is deprecated since Terramate 0.17.0 and prints a warning.
+- `terramate ui` only shows inputs whose `prompt` block sets `text`. The block accepts `text`, `options`, `multiselect`, `multiline` and `condition`. The attribute form `prompt = "..."` is deprecated since Terramate 0.17.0 and prints a warning.
 - Mark inputs that feed the alias or a stack path as `immutable = true`. Changing them would move the instance to a new stack. `immutable` is enforced by `terramate ui` only. Editing the value in the instance file is not blocked.
 - Types follow the same rules as component inputs, see `catalyst-components`.
 
@@ -840,7 +840,7 @@ terramate component create modules/sns-topic
 ```
 
 - The command needs a git remote named `origin`.
-- Review the result before use. Set `class` to a namespaced, versioned value, rename the generated `module "name"` label, replace the generated `source` (`//modules/...`) with `tm_source(".")` or a pinned remote source, and rewrite every `object({...})`, `optional(...)` or other Terraform-only type to `object` plus `attribute` blocks. The generated component does not pass `terramate generate` until then.
+- Review the result before use. Set `class` to a namespaced, versioned value, rename the generated `module "name"` label, replace the generated `source` (`//modules/...`) with `tm_source(".")` or a pinned remote source, and rewrite every `object({...})`, `optional(...)` or other Terraform-only type to `object` plus `attribute` blocks. `terramate generate` rejects the generated component only when an input has a Terraform-only type. With simple types it succeeds and writes `source = "//modules/..."` into the stack, which Terraform cannot resolve, so do not treat a passing generate as proof that the component is ready.
 
 ## References
 
@@ -875,7 +875,7 @@ sed -i 's/acme-app-assets/acme-app-logs/' stacks/prod/s3/acme-app-logs/component
 
 ## Correct
 
-Describe the instance in a file and let Terramate generate everything else. The bundle's `scaffolding.path` defines where instance files live.
+Describe the instance in a file and let Terramate generate everything else. The bundle's `scaffolding.path` is where `terramate ui` and `terramate scaffold` write instance files. Use the same location for hand-written ones. Terramate loads an instance file from any directory.
 
 ```yaml
 # config/buckets/acme-app-assets.tm.yml
@@ -1127,7 +1127,7 @@ jobs:
 **Benefits:**
 - Only stacks changed by the merge are deployed. On `main`, changes are computed against the previous commit
 - The applied plan file is the one synchronized, so Terramate Cloud shows the exact resource changes
-- Deployments queue instead of overlapping, and `queue: max` keeps every pending deployment
+- Deployments never overlap, and `queue: max` keeps up to 100 pending deployments instead of cancelling them
 - The drift check runs even when the apply failed and records what was actually applied
 - A failed deployment raises an alert for the pull request author and approvers
 
@@ -1154,7 +1154,8 @@ terramate run --parallel 5 --changed --sync-deployment --terraform-plan-file=out
 Guidance:
 - Deploy on merge to `main`. Review happens in the pull request through the preview workflow, see `cicd-preview-workflows`.
 - Set `cancel-in-progress: false` for deployments. Cancelling a running apply can leave a stack partially applied.
-- Set `queue: max`. Without it GitHub keeps only one pending run per concurrency group and cancels older pending deployments. Their stacks are then never applied, because each run only deploys the stacks changed by its own commit.
+- Set `queue: max`. Without it GitHub keeps only one pending run per concurrency group and cancels older pending deployments without a trace. Older GitHub Enterprise Server versions and some linters do not know the key.
+- A run is pinned to the commit that triggered it. If a newer commit reaches `main` before or while it runs, every later `terramate run` step stops with `current HEAD is out-of-date with the remote base branch`, and the stacks of that run are not applied. Each run only deploys the stacks changed by its own commit, so a later run does not pick them up. Prevent this by serializing merges, for example with a merge queue. Where that is not possible, add `--disable-safeguards=git-out-of-sync` to the init, plan, apply and drift steps of the deployment workflow only, so that each queued run deploys its own commit in order. Redeploy stacks of a stopped run with `terramate trigger`.
 - On `main`, changes are computed against `HEAD^`. Use squash or merge commits so that one merge is one commit on `main`. If a push can contain several commits, pass `--git-change-base ${{ github.event.before }}` to the list, init, plan, apply and drift steps.
 - Synchronize deployments to every environment, so history and failure notifications are complete.
 - To redeploy a stack whose deployment failed, mark it as changed with `terramate trigger <stack-path>` or `terramate trigger --status=failed`, commit the trigger file and merge it.
@@ -1298,6 +1299,8 @@ Conventions:
 - Run `terraform init` with `--parallel 1`, as the blueprints do. Validate, plan and apply can use a higher value.
 - Guard every step after the list step with `if: steps.list.outputs.stdout`. Scheduled drift checks run on all stacks and skip the list step.
 - Configure the GitHub trust in the Terramate Cloud organization settings and install the Terramate App for GitHub for rendered plan previews.
+- The workflows assume pull requests from branches of the same repository. For a fork, `ref: ${{ github.head_ref }}` names a branch that does not exist in the base repository, and no OIDC token is issued.
+- The workflows read the Terramate Cloud organization from `terramate.config.cloud.organization`, see `cloud-integration`. Alternatively set the `cloud_organization` input of the action.
 - The blueprints deploy when a pull request is merged into `main`. Use one workflow file each for preview, deployment and drift detection.
 - For Google Cloud use `google-github-actions/auth@v3` with a workload identity provider, for Azure use `azure/login@v3`.
 
@@ -1343,7 +1346,7 @@ jobs:
       - run: terramate run --sync-preview -- terraform plan
 ```
 
-**Problem:** Every stack is planned on every pull request instead of only the changed ones. `--sync-preview` is used without a plan file, which it requires. The plan takes the state lock and can block a running deployment. The first failing stack stops the run, so reviewers see no result for the remaining stacks. Unformatted or outdated generated code is not caught. The Terraform wrapper is left enabled and no permissions are granted for OIDC.
+**Problem:** Every stack is planned on every pull request instead of only the changed ones. `--sync-preview` is used without a plan file, which it requires. The plan takes the state lock and can block a running deployment. The first failing stack stops the run, so reviewers see no result for the remaining stacks. Unformatted code is not caught, and outdated generated code only surfaces as a failed init step. The Terraform wrapper is left enabled and no permissions are granted for OIDC.
 
 ## Correct
 
@@ -1450,7 +1453,7 @@ jobs:
 How the preview reaches reviewers:
 - `--sync-preview` with a plan file creates one preview per stack in Terramate Cloud.
 - With the Terramate App for GitHub installed, a rendered version of each plan appears in the pull request and highlights destructive changes.
-- `GITHUB_TOKEN` lets the CLI attach pull request metadata to the preview.
+- `GITHUB_TOKEN` is required for `--sync-preview`. Without it the CLI cannot identify the pull request, warns `unable to create preview` and runs the plans unsynchronized.
 
 Checks before planning:
 - `terramate fmt --detailed-exit-code` reformats files and exits `2` when it changed one, which fails the step. `terramate fmt --check` only lists unformatted files and exits `1`. It still works but is hidden from `terramate fmt --help`.
@@ -1474,8 +1477,9 @@ Guidance:
 - Add `--include-all-dependents` to the list and run steps when dependent stacks must be planned together with the changed ones. This requires Terramate 0.15.0 or later.
 - Use `--layer` when the same stack is planned more than once in a pull request, for example per workspace.
 - `--sync-preview` works only in GitHub Actions, GitLab CI/CD and Bitbucket Cloud Pipelines. Anywhere else the CLI warns and disables the sync.
-- Without Terramate Cloud, drop `--sync-preview` and the plan file flag, and publish `terraform show` output as a sticky pull request comment.
+- Without Terramate Cloud, drop `--sync-preview`, `--terraform-plan-file` and `-detailed-exitcode`, and keep `-out out.tfplan`. Publish the output of `terramate run --changed -- terraform show -no-color out.tfplan` as a sticky pull request comment. Without a sync flag Terramate treats exit code `2` as a failed stack.
 - `terramate run` refuses to start with `repository has untracked files` when an earlier step left files behind. The `.gitignore` conventions are in `cicd-github-actions`.
+- `terramate run` stops with `current HEAD is out-of-date with the remote base branch` when the pull request branch does not contain the latest `main`. Require branches to be up to date before merging, or update the branch and rerun.
 - The shared setup steps are explained in `cicd-github-actions`.
 
 ## References
@@ -1631,7 +1635,7 @@ Other notes:
 - `generate_file` writes the content as is. It adds no "generated" header, so add one yourself in formats that support comments.
 - Without a header Terramate cannot recognise these files later. When you delete a `generate_file` block its files stay behind. Set `condition = false` first, run `terramate generate` to remove them, then delete the block.
 - A root-context label must not point into a stack directory. Use a stack-context block for files inside stacks.
-- `generate_file` supports the same `stack_filter`, `inherit` and `assert` options as `generate_hcl`.
+- In stack context `generate_file` supports the same `stack_filter`, `inherit` and `assert` options as `generate_hcl`. In root context `stack_filter` and `inherit` are schema errors. `assert` works in both.
 - Use `generate_hcl` for Terraform and other HCL files. It formats the output and keeps Terraform expressions intact.
 - Commit generated files, and never edit them by hand. `terramate generate` overwrites them.
 
@@ -2802,7 +2806,7 @@ terramate run -C stacks/prod/eks --include-all-dependencies --enable-sharing -- 
 
 ### Debugging
 
-- `terramate list --run-order` prints the selected stacks in execution order
+- `terramate list --run-order` prints the selected stacks in execution order, without stacks added by `wants`/`wanted_by`
 - `terramate run --dry-run -- <cmd>` shows what would run, including stacks added by `wants`/`wanted_by`
 - `terramate debug show metadata` prints `before`, `after`, `wants` and `wanted_by` per stack (Terramate 0.16.0 or later)
 - Cycles in `after`/`before` are reported as an error
@@ -2980,7 +2984,7 @@ terramate run -C stacks/staging --reverse -- terraform destroy
 
 ### Global flags and `run` flags
 
-`-C`/`--chdir`, `--tags`, `--no-tags`, `-c`/`--changed` and `-B`/`--git-change-base` are global flags. They work before or after the subcommand and also apply to `terramate list` and `terramate script run`. Check a selection with `terramate list` using the same filters before running a command.
+`-C`/`--chdir`, `--tags`, `--no-tags`, `-c`/`--changed` and `-B`/`--git-change-base` are global flags. They work before or after the subcommand and also apply to `terramate list` and `terramate script run`. Check a selection with `terramate run --dry-run -- <command>` using the same filters before running a command. `terramate list` shows the same stacks except those pulled in by `wants`/`wanted_by`.
 
 ### Failure handling
 
@@ -3018,7 +3022,7 @@ terramate run --eval -- terraform plan -var-file '${terramate.root.path.fs.absol
 
 ### Safeguards
 
-`terramate run` refuses to run when the repository has untracked files, uncommitted changes, is out of sync with the remote default branch, or has outdated generated code. Fix the cause (`git add`/`git commit`, `git pull`, `terramate generate`). If one check has to be skipped, disable only that check and only for that invocation:
+`terramate run` refuses to run when the repository has untracked files, uncommitted changes, is out of sync with the remote default branch, or has outdated generated code. Fix the cause (`git add`/`git commit`, `git pull`, `terramate generate`). `--no-recursive` and `--dry-run` do not check for untracked or uncommitted files. If one check has to be skipped, disable only that check and only for that invocation:
 
 ```bash
 terramate run --disable-safeguards=git-untracked -- terraform plan
@@ -3499,7 +3503,7 @@ terramate run --sync-drift-status --tofu-plan-file=drift.otplan --continue-on-er
 
 # Terragrunt
 terramate run --sync-drift-status --terraform-plan-file=drift.tfplan --terragrunt --continue-on-error \
-  -- terragrunt plan -out drift.tfplan -detailed-exitcode
+  -- terragrunt plan -out drift.tfplan -detailed-exitcode -lock=false
 ```
 
 Inspect and act on drift:
@@ -3579,7 +3583,7 @@ stack {
 }
 ```
 
-**Problem:** A long-lived organization API key is stored as a secret although GitHub OIDC is available. No cloud organization is configured, so the CLI cannot select one for members of several organizations. The stack has no `id`. In CI this disables the sync with a warning and the apply runs unrecorded. Locally it is an error. The checkout has no history, so `--changed` cannot compare against the base.
+**Problem:** A long-lived organization API key is stored as a secret although GitHub OIDC is available. No cloud organization is configured. The organization is mandatory for all cloud features (Terramate 0.13.0 or later), so in CI the sync is disabled with a warning and locally the command fails. The stack has no `id`. In CI this disables the sync with a warning and the apply runs unrecorded. Locally it is an error. The checkout has no history, so `--changed` cannot compare against the base.
 
 ## Correct
 
@@ -3645,7 +3649,7 @@ Guidance:
 - Use `TMC_TOKEN` only where OIDC is unavailable, such as Bitbucket Pipelines or a container isolated from the runner. API keys are created by organization admins and shown once.
 - Never use a personal `terramate cloud login` session in automation.
 - `TM_CLOUD_ORGANIZATION` overrides `terramate.config.cloud.organization`. The `cloud_organization` input of `terramate-io/terramate-action` sets this variable.
-- Expose `GITHUB_TOKEN` to commands that sync, so the CLI can attach pull request and commit metadata.
+- Expose `GITHUB_TOKEN` to commands that sync, so the CLI can attach pull request and commit metadata. `--sync-preview` does not work without it.
 - Stack ids are case-insensitive and must be unique in the repository. `terramate create` generates a UUID for new stacks.
 - In CI, a Terramate Cloud problem (unreachable API, missing credential, a stack without `id`) does not fail the job. The CLI warns `disabling the cloud features` and runs the command without syncing. Search the job log for that warning when data is missing. Locally the same problems are errors, and `terramate cloud info` shows the session.
 - Data reaches Terramate Cloud through `terramate run --sync-deployment`, `--sync-preview` and `--sync-drift-status`, or through the matching `sync_*` command options in a script. There is no separate upload command.
@@ -3718,7 +3722,7 @@ terramate run \
 **Benefits:**
 - Each stack has a current status: `healthy`, `drifted` or `failed`
 - Plan details feed the resource inventory and the policy checks
-- Failed deployments and new drift raise alerts assigned to the pull request author and approvers
+- Failed deployments raise alerts for the pull request author and approvers, new drift for the author of the last deployed pull request
 - Deployment history feeds the dashboard and its DORA metrics
 
 ## Additional Context
@@ -3772,7 +3776,7 @@ terramate script run --changed terraform deploy
 Guidance:
 - Use `--tofu-plan-file` for OpenTofu and add `--terragrunt` for Terragrunt. `--sync-preview` requires a plan file.
 - Synchronize deployments to all environments, including manual ones, so history and alerts are complete.
-- Expose `GITHUB_TOKEN` to synchronizing commands. The CLI uses it to link runs to pull requests, authors and reviewers.
+- Expose `GITHUB_TOKEN` to synchronizing commands. The CLI uses it to link runs to pull requests, authors and reviewers, and previews cannot be created without it.
 - Team members should link their GitHub, GitLab and Slack accounts in their Terramate Cloud profile. Alerts cannot be assigned to an unmapped user.
 - Install the Terramate App for Slack to deliver alerts as direct messages. A Slack webhook in the organization settings sends deployment and drift notifications to a channel.
 - Alerts resolve on their own when the stack becomes healthy again.

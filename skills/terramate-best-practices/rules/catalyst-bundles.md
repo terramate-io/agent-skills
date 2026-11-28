@@ -37,7 +37,7 @@ define bundle stack "bucket" {
 }
 ```
 
-**Problem:** The stack path is fixed, so every instance targets the same stack. Terramate does not report the collision. Only one instance takes effect and the others are silently ignored. The class has no namespace or version, and the input has no `description` and no `prompt` block, so `terramate ui` does not offer it.
+**Problem:** The stack path is fixed, so every instance targets the same stack. Terramate does not report the collision. Only one instance takes effect and the others are silently ignored. The class has no namespace or version, and the input has no `description` and no `prompt` block with a `text`, so `terramate ui` does not offer it.
 
 ## Correct
 
@@ -149,7 +149,7 @@ Structure:
 
 Inputs:
 - Give every input a `type` and a `description`. An input without `default` is required.
-- `terramate ui` only shows inputs that have a `prompt` block. The block accepts `text`, `options`, `multiselect`, `multiline` and `condition`. The attribute form `prompt = "..."` is deprecated since Terramate 0.17.0 and prints a warning.
+- `terramate ui` only shows inputs whose `prompt` block sets `text`. The block accepts `text`, `options`, `multiselect`, `multiline` and `condition`. The attribute form `prompt = "..."` is deprecated since Terramate 0.17.0 and prints a warning.
 - Mark inputs that feed the alias or a stack path as `immutable = true`. Changing them would move the instance to a new stack. `immutable` is enforced by `terramate ui` only. Editing the value in the instance file is not blocked.
 - Types follow the same rules as component inputs, see `catalyst-components`.
 

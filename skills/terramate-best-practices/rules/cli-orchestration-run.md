@@ -61,7 +61,7 @@ terramate run -C stacks/staging --reverse -- terraform destroy
 
 ### Global flags and `run` flags
 
-`-C`/`--chdir`, `--tags`, `--no-tags`, `-c`/`--changed` and `-B`/`--git-change-base` are global flags. They work before or after the subcommand and also apply to `terramate list` and `terramate script run`. Check a selection with `terramate list` using the same filters before running a command.
+`-C`/`--chdir`, `--tags`, `--no-tags`, `-c`/`--changed` and `-B`/`--git-change-base` are global flags. They work before or after the subcommand and also apply to `terramate list` and `terramate script run`. Check a selection with `terramate run --dry-run -- <command>` using the same filters before running a command. `terramate list` shows the same stacks except those pulled in by `wants`/`wanted_by`.
 
 ### Failure handling
 
@@ -99,7 +99,7 @@ terramate run --eval -- terraform plan -var-file '${terramate.root.path.fs.absol
 
 ### Safeguards
 
-`terramate run` refuses to run when the repository has untracked files, uncommitted changes, is out of sync with the remote default branch, or has outdated generated code. Fix the cause (`git add`/`git commit`, `git pull`, `terramate generate`). If one check has to be skipped, disable only that check and only for that invocation:
+`terramate run` refuses to run when the repository has untracked files, uncommitted changes, is out of sync with the remote default branch, or has outdated generated code. Fix the cause (`git add`/`git commit`, `git pull`, `terramate generate`). `--no-recursive` and `--dry-run` do not check for untracked or uncommitted files. If one check has to be skipped, disable only that check and only for that invocation:
 
 ```bash
 terramate run --disable-safeguards=git-untracked -- terraform plan

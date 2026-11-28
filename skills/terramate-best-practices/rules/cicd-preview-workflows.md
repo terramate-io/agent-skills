@@ -28,7 +28,7 @@ jobs:
       - run: terramate run --sync-preview -- terraform plan
 ```
 
-**Problem:** Every stack is planned on every pull request instead of only the changed ones. `--sync-preview` is used without a plan file, which it requires. The plan takes the state lock and can block a running deployment. The first failing stack stops the run, so reviewers see no result for the remaining stacks. Unformatted or outdated generated code is not caught. The Terraform wrapper is left enabled and no permissions are granted for OIDC.
+**Problem:** Every stack is planned on every pull request instead of only the changed ones. `--sync-preview` is used without a plan file, which it requires. The plan takes the state lock and can block a running deployment. The first failing stack stops the run, so reviewers see no result for the remaining stacks. Unformatted code is not caught, and outdated generated code only surfaces as a failed init step. The Terraform wrapper is left enabled and no permissions are granted for OIDC.
 
 ## Correct
 
@@ -135,7 +135,7 @@ jobs:
 How the preview reaches reviewers:
 - `--sync-preview` with a plan file creates one preview per stack in Terramate Cloud.
 - With the Terramate App for GitHub installed, a rendered version of each plan appears in the pull request and highlights destructive changes.
-- `GITHUB_TOKEN` lets the CLI attach pull request metadata to the preview.
+- `GITHUB_TOKEN` is required for `--sync-preview`. Without it the CLI cannot identify the pull request, warns `unable to create preview` and runs the plans unsynchronized.
 
 Checks before planning:
 - `terramate fmt --detailed-exit-code` reformats files and exits `2` when it changed one, which fails the step. `terramate fmt --check` only lists unformatted files and exits `1`. It still works but is hidden from `terramate fmt --help`.
@@ -159,8 +159,9 @@ Guidance:
 - Add `--include-all-dependents` to the list and run steps when dependent stacks must be planned together with the changed ones. This requires Terramate 0.15.0 or later.
 - Use `--layer` when the same stack is planned more than once in a pull request, for example per workspace.
 - `--sync-preview` works only in GitHub Actions, GitLab CI/CD and Bitbucket Cloud Pipelines. Anywhere else the CLI warns and disables the sync.
-- Without Terramate Cloud, drop `--sync-preview` and the plan file flag, and publish `terraform show` output as a sticky pull request comment.
+- Without Terramate Cloud, drop `--sync-preview`, `--terraform-plan-file` and `-detailed-exitcode`, and keep `-out out.tfplan`. Publish the output of `terramate run --changed -- terraform show -no-color out.tfplan` as a sticky pull request comment. Without a sync flag Terramate treats exit code `2` as a failed stack.
 - `terramate run` refuses to start with `repository has untracked files` when an earlier step left files behind. The `.gitignore` conventions are in `cicd-github-actions`.
+- `terramate run` stops with `current HEAD is out-of-date with the remote base branch` when the pull request branch does not contain the latest `main`. Require branches to be up to date before merging, or update the branch and rerun.
 - The shared setup steps are explained in `cicd-github-actions`.
 
 ## References
