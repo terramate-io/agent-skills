@@ -9,7 +9,7 @@ Version control provides a complete history of infrastructure changes, enables c
 
 ## Incorrect
 
-```bash
+```text
 # Terraform code stored locally or on shared drives
 /shared-drive/terraform/
 ├── main.tf
@@ -90,40 +90,48 @@ git commit -m "fix"
 git commit -m "wip"
 ```
 
-## .gitignore for Terraform
+## Additional Context
+
+### .gitignore for Terraform
+
+Ignore local working files, state, saved plans, and variable files that Terraform loads automatically. Commit non-secret per-environment variable files such as `dev.tfvars` and `prod.tfvars`: CI passes them with `-var-file`. Never put secrets in tfvars files.
 
 ```gitignore
 # Local .terraform directories
 **/.terraform/*
 
-# .tfstate files
+# State files and the local state lock
 *.tfstate
 *.tfstate.*
+.terraform.tfstate.lock.info
 
-# Crash log files
-crash.log
-crash.*.log
+# Saved plan files (contain resolved values, including secrets)
+tfplan
+*.tfplan
+plan.cache
 
-# Exclude override files
+# Override files
 override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
 
-# Exclude CLI config files
+# CLI config files
 .terraformrc
 terraform.rc
 
-# Exclude sensitive variable files
-*.tfvars
-*.tfvars.json
-!example.tfvars
+# Variable files that Terraform loads automatically, and local secret files.
+# Per-environment files such as dev.tfvars and prod.tfvars are committed.
+terraform.tfvars
+terraform.tfvars.json
+*.auto.tfvars
+*.auto.tfvars.json
+secret*.tfvars
 
-# Lock file should be committed
-# Do NOT add .terraform.lock.hcl
+# Do NOT ignore .terraform.lock.hcl: the lock file is committed.
 ```
 
-## Lock File Management
+### Lock File Management
 
 ```bash
 # Commit the lock file for reproducibility
@@ -133,7 +141,7 @@ git commit -m "Update provider lock file"
 # When updating providers
 terraform init -upgrade
 git add .terraform.lock.hcl
-git commit -m "Upgrade AWS provider to 5.32.0"
+git commit -m "Upgrade AWS provider to 6.74.0"
 ```
 
 ## References

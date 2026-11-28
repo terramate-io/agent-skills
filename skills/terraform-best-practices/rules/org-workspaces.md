@@ -7,9 +7,9 @@
 
 Organizing infrastructure into workspaces enables delegation, controls blast radius, and supports environment promotion. Each workspace should represent one environment of one infrastructure component.
 
-## The Formula
+In this rule, "workspace" means one independent state: an HCP Terraform workspace, a root module with its own backend key, or a Terramate stack. It does not mean a Terraform CLI workspace (`terraform workspace`), which is a different feature (see below).
 
-```
+```text
 Terraform configurations × environments = workspaces
 ```
 
@@ -19,7 +19,7 @@ Terraform configurations × environments = workspaces
 # One giant workspace managing everything
 # terraform-monolith/
 #   - VPC
-#   - EKS cluster  
+#   - EKS cluster
 #   - RDS database
 #   - ElastiCache
 #   - Lambda functions
@@ -39,7 +39,7 @@ Terraform configurations × environments = workspaces
 
 ### Split by Component and Environment
 
-```bash
+```text
 # Workspace naming: {component}-{environment}
 networking-dev
 networking-staging
@@ -60,6 +60,8 @@ app-frontend-prod
 
 ### Same Code, Different Variables
 
+Differences between environments are variable values, not conditions on the environment name.
+
 ```hcl
 # variables.tf
 variable "environment" {
@@ -72,11 +74,22 @@ variable "instance_count" {
   description = "Number of instances"
 }
 
+variable "instance_type" {
+  type        = string
+  description = "EC2 instance type"
+}
+
+variable "ami_id" {
+  type        = string
+  description = "AMI for the application instances"
+}
+
 # main.tf - same code for all environments
 resource "aws_instance" "app" {
   count         = var.instance_count
-  instance_type = var.environment == "prod" ? "m5.large" : "t3.micro"
-  
+  ami           = var.ami_id
+  instance_type = var.instance_type
+
   tags = {
     Environment = var.environment
   }
@@ -87,70 +100,120 @@ resource "aws_instance" "app" {
 # dev.tfvars
 environment    = "dev"
 instance_count = 1
+instance_type  = "t3.micro"
+ami_id         = "ami-0123456789abcdef0"
+```
 
+```hcl
 # prod.tfvars
 environment    = "prod"
 instance_count = 3
+instance_type  = "m5.large"
+ami_id         = "ami-0123456789abcdef0"
 ```
 
-### Workspace Dependencies via Remote State
+Commit these per-environment files and pass one with `-var-file`. They must not contain secrets.
+
+### State Backend Per Workspace
+
+Every workspace has its own state key. The simplest layout is one root module directory per component and environment, each with a literal key, that calls shared modules:
 
 ```hcl
-# In eks-cluster configuration
-# Read outputs from networking workspace
+# networking/dev/backend.tf
+terraform {
+  backend "s3" {
+    bucket       = "my-terraform-state"
+    key          = "networking-dev/terraform.tfstate"
+    region       = "us-east-1"
+    use_lockfile = true
+  }
+}
+```
+
+To share one directory between environments, leave the key out of the backend block and pass it at init time (partial configuration):
+
+```hcl
+terraform {
+  backend "s3" {
+    bucket       = "my-terraform-state"
+    region       = "us-east-1"
+    use_lockfile = true
+    # key is set with -backend-config
+  }
+}
+```
+
+```bash
+terraform init -reconfigure -backend-config="key=networking-dev/terraform.tfstate"
+terraform plan -var-file=dev.tfvars
+```
+
+In Terraform, a backend block cannot refer to variables, locals, or data sources, so `key = "networking-${var.environment}/..."` is an error. OpenTofu 1.8 or later accepts variables and locals in the backend block, as long as they do not depend on state.
+
+### Dependencies Between Workspaces
+
+Prefer looking up the other workspace's resources with data sources, or reading values it published for consumers (for example SSM parameters). The reader then needs access only to those values.
+
+```hcl
+# In the eks-cluster configuration: find the subnets created by the networking workspace
+data "aws_subnets" "private" {
+  filter {
+    name   = "tag:Environment"
+    values = [var.environment]
+  }
+
+  filter {
+    name   = "tag:Tier"
+    values = ["private"]
+  }
+}
+
+resource "aws_eks_cluster" "main" {
+  name     = "${var.project}-${var.environment}"
+  role_arn = var.cluster_role_arn
+
+  vpc_config {
+    subnet_ids = data.aws_subnets.private.ids
+  }
+}
+```
+
+`terraform_remote_state` also works, but it has a cost: only root-level outputs are exposed, and whoever runs the consuming configuration needs read access to the entire state snapshot of the other workspace, which often contains sensitive values.
+
+```hcl
 data "terraform_remote_state" "networking" {
   backend = "s3"
-  
+
   config = {
-    bucket = "terraform-state"
+    bucket = "my-terraform-state"
     key    = "networking-${var.environment}/terraform.tfstate"
     region = "us-east-1"
   }
 }
 
-resource "aws_eks_cluster" "main" {
-  name = "${var.project}-${var.environment}"
-  
-  vpc_config {
-    subnet_ids = data.terraform_remote_state.networking.outputs.private_subnet_ids
-  }
-}
+# Use as: data.terraform_remote_state.networking.outputs.private_subnet_ids
 ```
 
-### State Backend Per Workspace
+On HCP Terraform, use the `tfe_outputs` data source instead. It does not require full access to the other workspace's state.
 
-```hcl
-# Use different state keys per workspace
-terraform {
-  backend "s3" {
-    bucket = "my-terraform-state"
-    key    = "networking-dev/terraform.tfstate"  # Different per workspace
-    region = "us-east-1"
-  }
-}
-```
+## Additional Context
 
-Or use workspaces feature:
+### Terraform CLI Workspaces Are Not a Substitute
 
-```bash
-# Native Terraform workspaces
-terraform workspace new dev
-terraform workspace new staging
-terraform workspace new prod
+`terraform workspace new dev` creates a second state for the same directory in the same backend, with the same credentials and access controls. HashiCorp documents CLI workspaces as different from HCP Terraform workspaces and as not appropriate for system decomposition or for deployments that require separate credentials and access controls. Do not use them to separate dev, staging, and prod. They fit short-lived copies of one configuration, for example a temporary test deployment of a feature branch.
 
-terraform workspace select dev
-terraform apply -var-file=dev.tfvars
-```
+### Workspace Sizing
 
-## Workspace Sizing Guidelines
+Split a workspace when one of these is true:
 
-| Size | Resources | Use Case |
-|------|-----------|----------|
-| Too small | 1-3 resources | Overhead not worth it |
-| Right size | 10-50 resources | Manageable, clear ownership |
-| Too large | 200+ resources | Split into components |
+- Different teams own different parts of it
+- Parts change at different rates (network and DNS rarely, applications daily)
+- A failed or mistaken apply in one part must not be able to touch another part (blast radius)
+- Plans take long enough that people skip reading them
 
-## Benefits
+Do not split down to a few resources per workspace: every boundary adds a dependency that has to be passed between workspaces and an ordering between applies.
+
+### Benefits
 
 1. **Blast radius** - Mistakes only affect one component/environment
 2. **Delegation** - Different teams own different workspaces
@@ -162,3 +225,5 @@ terraform apply -var-file=dev.tfvars
 
 - [Workspace Structure](https://developer.hashicorp.com/terraform/cloud-docs/recommended-practices/part1#the-recommended-terraform-workspace-structure)
 - [Remote State](https://developer.hashicorp.com/terraform/language/state/remote-state-data)
+- [Backend Configuration](https://developer.hashicorp.com/terraform/language/backend)
+- [CLI Workspaces](https://developer.hashicorp.com/terraform/cli/workspaces)

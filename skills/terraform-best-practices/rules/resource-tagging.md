@@ -18,7 +18,7 @@ resource "aws_instance" "web" {
 
 resource "aws_s3_bucket" "data" {
   bucket = "my-data-bucket"
-  
+
   tags = {
     Name = "data"  # Minimal, inconsistent tagging
   }
@@ -49,7 +49,7 @@ locals {
 resource "aws_instance" "web" {
   ami           = var.ami_id
   instance_type = "t3.micro"
-  
+
   tags = merge(local.required_tags, {
     Name = "${var.project}-${var.environment}-web"
     Role = "webserver"
@@ -58,11 +58,11 @@ resource "aws_instance" "web" {
 
 resource "aws_s3_bucket" "data" {
   bucket = "${var.project}-${var.environment}-data"
-  
+
   tags = merge(local.required_tags, {
-    Name        = "${var.project}-${var.environment}-data"
-    DataClass   = "internal"
-    Backup      = "daily"
+    Name      = "${var.project}-${var.environment}-data"
+    DataClass = "internal"
+    Backup    = "daily"
   })
 }
 ```
@@ -80,10 +80,12 @@ resource "aws_s3_bucket" "data" {
 
 ### Use Default Tags (AWS Provider 3.38+)
 
+`default_tags` applies the standard tags to every resource of the provider that supports `tags`, so resources only declare their own additional tags. Prefer it over `merge()` on every resource. The exception is `aws_autoscaling_group`, which does not receive default tags and needs its own `tag` blocks.
+
 ```hcl
 provider "aws" {
   region = "us-east-1"
-  
+
   default_tags {
     tags = {
       Environment = var.environment
@@ -95,11 +97,11 @@ provider "aws" {
   }
 }
 
-# All resources automatically get default tags
+# Resource tags are merged with the default tags; on a key conflict the resource tag wins
 resource "aws_instance" "web" {
   ami           = var.ami_id
   instance_type = "t3.micro"
-  
+
   tags = {
     Name = "${var.project}-${var.environment}-web"
     Role = "webserver"
@@ -109,7 +111,7 @@ resource "aws_instance" "web" {
 
 ### Tag Module Pattern
 
-Create a reusable module for consistent tags:
+For providers without a default tags feature, or for several provider configurations that must share one tag set, create a reusable module for consistent tags:
 
 ```hcl
 # Variables for the tags module
@@ -135,12 +137,13 @@ variable "cost_center" {
 
 variable "additional_tags" {
   type        = map(string)
-  default     = {}
   description = "Additional tags to apply"
+  default     = {}
 }
 
 # Output the merged tags
 output "tags" {
+  description = "Standard tags merged with the additional tags"
   value = merge({
     Environment = var.environment
     Project     = var.project
@@ -156,7 +159,7 @@ output "tags" {
 ```hcl
 module "tags" {
   source = "./modules/tags"
-  
+
   environment = "prod"
   project     = "myapp"
   owner       = "platform-team"
@@ -166,7 +169,7 @@ module "tags" {
 resource "aws_instance" "web" {
   ami           = var.ami_id
   instance_type = "t3.micro"
-  
+
   tags = merge(module.tags.tags, {
     Name = "myapp-prod-web"
   })
@@ -176,7 +179,8 @@ resource "aws_instance" "web" {
 ### Enforce Tagging with Policies
 
 ```hcl
-# AWS Config rule to enforce tags
+# AWS Config rule that reports resources without the required tags.
+# Requires an AWS Config configuration recorder in the account and region.
 resource "aws_config_config_rule" "required_tags" {
   name = "required-tags"
 
@@ -186,26 +190,45 @@ resource "aws_config_config_rule" "required_tags" {
   }
 
   input_parameters = jsonencode({
-    tag1Key   = "Environment"
-    tag2Key   = "Project"
-    tag3Key   = "Owner"
-    tag4Key   = "CostCenter"
+    tag1Key = "Environment"
+    tag2Key = "Project"
+    tag3Key = "Owner"
+    tag4Key = "CostCenter"
   })
 }
 ```
 
 ### Validate Tags in CI
 
+Use the `aws_resource_missing_tags` rule of the TFLint AWS ruleset. It reports every taggable AWS resource that lacks one of the listed tags. Tags set through the provider `default_tags` block count as present.
+
+```hcl
+# .tflint.hcl
+plugin "aws" {
+  enabled = true
+  version = "0.50.0"
+  source  = "github.com/terraform-linters/tflint-ruleset-aws"
+}
+
+rule "aws_resource_missing_tags" {
+  enabled = true
+  tags    = ["Environment", "Project", "Owner", "CostCenter"]
+}
+```
+
 ```yaml
 # .github/workflows/terraform.yml
+- uses: terraform-linters/setup-tflint@v6
+
 - name: Check Required Tags
   run: |
-    # Use tfsec or custom script to validate tags
-    tfsec . --tfvars-file=prod.tfvars
+    tflint --init
+    tflint --recursive
 ```
 
 ## References
 
-- [AWS Tagging Best Practices](https://docs.aws.amazon.com/general/latest/gr/aws_tagging.html)
-- [AWS Default Tags](https://registry.terraform.io/providers/hashicorp/aws/latest/docs#default_tags)
+- [Best Practices for Tagging AWS Resources](https://docs.aws.amazon.com/whitepapers/latest/tagging-best-practices/tagging-best-practices.html)
+- [AWS Provider: default_tags Configuration Block](https://registry.terraform.io/providers/hashicorp/aws/latest/docs)
+- [TFLint aws_resource_missing_tags Rule](https://github.com/terraform-linters/tflint-ruleset-aws/blob/master/docs/rules/aws_resource_missing_tags.md)
 - [Cost Allocation Tags](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/cost-alloc-tags.html)

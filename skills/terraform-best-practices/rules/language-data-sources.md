@@ -5,96 +5,109 @@
 
 ## Why It Matters
 
-Data sources fetch information dynamically instead of hardcoding values. This makes configurations more portable, self-documenting, and less prone to errors from stale or incorrect values.
+Data sources read values from the provider at plan time instead of hardcoding them. A configuration that looks up its account ID, region, AMI and subnets works unchanged in another account or region, and the lookup documents where each value comes from.
 
 ## Incorrect
 
 ```hcl
-# Hardcoded values that can become stale or incorrect
+# Hardcoded values that are only valid in one account and one region
 resource "aws_instance" "web" {
-  ami           = "ami-0c55b159cbfafe1f0"  # What region? What OS? Still valid?
+  ami           = "ami-0c55b159cbfafe1f0" # Which region? Which OS? Still published?
   instance_type = "t3.micro"
-  subnet_id     = "subnet-abc123def456"    # What if this changes?
+  subnet_id     = "subnet-0abc123def4567890" # Breaks when the subnet is recreated
 }
 
 resource "aws_iam_role_policy" "app" {
+  name = "consume-orders"
+  role = aws_iam_role.app.id
+
   policy = jsonencode({
+    Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = ["s3:GetObject"]
-      Resource = "arn:aws:s3:::my-bucket/*"  # Hardcoded account assumed
+      Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage"]
+      Resource = "arn:aws:sqs:us-east-1:123456789012:orders" # Hardcoded region and account ID
     }]
   })
-}
-
-# Hardcoded account ID
-locals {
-  account_id = "123456789012"  # Copy-pasted, easy to get wrong
 }
 ```
 
 **Problems:**
-- AMI IDs vary by region
-- Values become stale over time
-- Hardcoded IDs can be wrong
-- Not portable across environments
+- AMI IDs differ per region and are deregistered over time
+- The policy grants access in the wrong account when the configuration is applied elsewhere
+- Copy-pasted IDs are easy to get wrong and impossible to review
 
 ## Correct
 
-### Dynamic AMI Lookup
-
 ```hcl
-# Always get the latest Amazon Linux 2 AMI for current region
+data "aws_caller_identity" "current" {}
+
+data "aws_region" "current" {}
+
+# Amazon Linux 2023 AMI for the current region
 data "aws_ami" "amazon_linux" {
   most_recent = true
   owners      = ["amazon"]
 
   filter {
     name   = "name"
-    values = ["amzn2-ami-hvm-*-x86_64-gp2"]
+    values = ["al2023-ami-2023.*-x86_64"]
   }
+}
 
+data "aws_subnets" "private" {
   filter {
-    name   = "virtualization-type"
-    values = ["hvm"]
+    name   = "tag:Tier"
+    values = ["private"]
   }
+}
+
+locals {
+  account_id = data.aws_caller_identity.current.account_id
+  region     = data.aws_region.current.region # AWS provider 6.0 or later; `name` is deprecated
 }
 
 resource "aws_instance" "web" {
   ami           = data.aws_ami.amazon_linux.id
   instance_type = "t3.micro"
-}
-```
-
-### Current Account and Region
-
-```hcl
-# Get current AWS account ID dynamically
-data "aws_caller_identity" "current" {}
-
-# Get current region
-data "aws_region" "current" {}
-
-locals {
-  account_id = data.aws_caller_identity.current.account_id
-  region     = data.aws_region.current.name
+  subnet_id     = data.aws_subnets.private.ids[0]
 }
 
 resource "aws_iam_role_policy" "app" {
+  name = "consume-orders"
+  role = aws_iam_role.app.id
+
   policy = jsonencode({
+    Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = ["s3:GetObject"]
-      Resource = "arn:aws:s3:::${local.account_id}-app-data/*"
+      Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage"]
+      Resource = "arn:aws:sqs:${local.region}:${local.account_id}:orders"
     }]
   })
+}
+```
+
+## Additional Context
+
+### Pin AMIs in Production
+
+`most_recent = true` returns a different AMI as soon as a newer one is published, and the next plan then replaces every instance that uses it. Pin by exact name or ID for production; use `most_recent` only where automatic replacement is intended.
+
+```hcl
+data "aws_ami" "app" {
+  owners = ["amazon"]
+
+  filter {
+    name   = "name"
+    values = ["al2023-ami-2023.0.20230301.0-kernel-6.1-x86_64"] # Exact name, changed deliberately
+  }
 }
 ```
 
 ### Availability Zones
 
 ```hcl
-# Get available AZs in current region
 data "aws_availability_zones" "available" {
   state = "available"
 }
@@ -110,7 +123,7 @@ resource "aws_subnet" "private" {
 ### Reference Existing Resources
 
 ```hcl
-# Look up existing VPC by tag
+# Look up an existing VPC by tag
 data "aws_vpc" "main" {
   filter {
     name   = "tag:Name"
@@ -118,7 +131,7 @@ data "aws_vpc" "main" {
   }
 }
 
-# Look up existing subnets
+# Look up its private subnets
 data "aws_subnets" "private" {
   filter {
     name   = "vpc-id"
@@ -130,30 +143,24 @@ data "aws_subnets" "private" {
     values = ["private"]
   }
 }
-
-resource "aws_instance" "web" {
-  ami           = data.aws_ami.amazon_linux.id
-  instance_type = "t3.micro"
-  subnet_id     = data.aws_subnets.private.ids[0]
-}
 ```
 
 ### IAM Policy Documents
 
 ```hcl
-# Use data source instead of JSON strings
+# Build the policy JSON with a data source instead of a JSON string
 data "aws_iam_policy_document" "s3_read" {
   statement {
     effect = "Allow"
-    
+
     actions = [
       "s3:GetObject",
-      "s3:ListBucket"
+      "s3:ListBucket",
     ]
-    
+
     resources = [
       aws_s3_bucket.data.arn,
-      "${aws_s3_bucket.data.arn}/*"
+      "${aws_s3_bucket.data.arn}/*",
     ]
   }
 }
@@ -165,19 +172,19 @@ resource "aws_iam_role_policy" "app" {
 }
 ```
 
-### Cross-Account Data
+### Other Accounts and Other States
 
 ```hcl
-# Reference resources from another account
+# Read a resource from another account through an aliased provider
 data "aws_secretsmanager_secret" "shared" {
   provider = aws.shared_services
   name     = "shared/api-key"
 }
 
-# Reference from another Terraform state
+# Read outputs from another Terraform state
 data "terraform_remote_state" "networking" {
   backend = "s3"
-  
+
   config = {
     bucket = "terraform-state"
     key    = "networking/terraform.tfstate"
@@ -186,9 +193,13 @@ data "terraform_remote_state" "networking" {
 }
 
 resource "aws_instance" "web" {
-  subnet_id = data.terraform_remote_state.networking.outputs.private_subnet_ids[0]
+  ami           = data.aws_ami.amazon_linux.id
+  instance_type = "t3.micro"
+  subnet_id     = data.terraform_remote_state.networking.outputs.private_subnet_ids[0]
 }
 ```
+
+`terraform_remote_state` only returns root module outputs, but the reader needs read access to the whole state object, including any secrets stored in it. Where a provider data source (for example `aws_subnets`) or a published value (for example an SSM parameter read with `aws_ssm_parameter`) can supply the same value, prefer it.
 
 ### Common Data Sources
 
@@ -196,12 +207,13 @@ resource "aws_instance" "web" {
 |----------|-------------|
 | Current account | `aws_caller_identity` |
 | Current region | `aws_region` |
+| Current partition | `aws_partition` |
 | Availability zones | `aws_availability_zones` |
-| Latest AMI | `aws_ami` |
+| AMI lookup | `aws_ami` |
 | Existing VPC | `aws_vpc` |
 | Existing subnets | `aws_subnets` |
 | IAM policy | `aws_iam_policy_document` |
-| Secrets | `aws_secretsmanager_secret_version` |
+| Secrets | `aws_secretsmanager_secret_version` (the value is stored in state) |
 | SSM parameters | `aws_ssm_parameter` |
 | Route53 zone | `aws_route53_zone` |
 | ACM certificate | `aws_acm_certificate` |
@@ -216,7 +228,7 @@ data "google_compute_zones" "available" {
 }
 
 data "google_compute_image" "debian" {
-  family  = "debian-11"
+  family  = "debian-12"
   project = "debian-cloud"
 }
 ```
@@ -236,4 +248,6 @@ data "azurerm_resource_group" "existing" {
 ## References
 
 - [Data Sources](https://developer.hashicorp.com/terraform/language/data-sources)
-- [AWS Data Sources](https://registry.terraform.io/providers/hashicorp/aws/latest/docs)
+- [AWS Provider Documentation](https://registry.terraform.io/providers/hashicorp/aws/latest/docs)
+- [aws_region Data Source](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/region)
+- [terraform_remote_state Data Source](https://developer.hashicorp.com/terraform/language/state/remote-state-data)

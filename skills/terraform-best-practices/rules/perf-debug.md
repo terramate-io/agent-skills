@@ -19,44 +19,43 @@ terraform apply
 ## Correct
 
 ```bash
-# Enable debug logging to understand failures
+# Enable debug logging to understand failures (logs go to stderr)
 TF_LOG=DEBUG terraform apply
 
-# Or log to file for later analysis
+# Or log to a file for later analysis
 export TF_LOG=DEBUG
 export TF_LOG_PATH="./terraform.log"
 terraform apply
 ```
 
-## Enable Debug Logging
+Debug and trace logs can contain credentials, tokens and resource attributes. Do not upload them as CI artifacts and do not paste them into public issues without redacting them.
 
-### Temporary (Single Command)
+OpenTofu reads the same `TF_LOG*` variables. Replace `terraform` with `tofu` in the commands below.
+
+### Log Levels
 
 ```bash
-# Full debug output
+# Available levels: TRACE, DEBUG, INFO, WARN, ERROR
 TF_LOG=DEBUG terraform plan
 
 # Trace level (most verbose)
 TF_LOG=TRACE terraform apply
-
-# Available levels: TRACE, DEBUG, INFO, WARN, ERROR
-TF_LOG=INFO terraform plan
 ```
 
 ### Persist to File
 
 ```bash
-# Log to file instead of stdout
+# Append the logs to a file instead of printing them to stderr
 export TF_LOG=DEBUG
 export TF_LOG_PATH="./terraform.log"
 
 terraform plan
 
 # Review logs
-cat terraform.log
+less terraform.log
 ```
 
-### Provider-Specific Logging
+### Core and Provider Logging
 
 ```bash
 # Log only core Terraform
@@ -69,45 +68,41 @@ TF_LOG_PROVIDER=DEBUG terraform plan
 TF_LOG_CORE=WARN TF_LOG_PROVIDER=DEBUG terraform plan
 ```
 
-## Common Debug Scenarios
-
 ### Slow Plans
 
 ```bash
-# Time the plan and identify slow resources
-TF_LOG=DEBUG terraform plan 2>&1 | tee plan.log
+# Is the refresh the slow part?
+time terraform plan
+time terraform plan -refresh=false
 
-# Look for slow operations
-grep -i "seconds" plan.log
-grep -i "waiting" plan.log
+# Log lines carry timestamps: look for large gaps between provider calls
+TF_LOG_PROVIDER=DEBUG TF_LOG_PATH="./plan.log" terraform plan
 ```
 
 ### Authentication Issues
 
 ```bash
-# Debug credential problems
-TF_LOG=DEBUG terraform plan 2>&1 | grep -i "auth\|credential\|token\|401\|403"
+# Which identity is in use?
+aws sts get-caller-identity
 
-# AWS-specific
-AWS_DEBUG=1 TF_LOG=DEBUG terraform plan
+# Debug credential problems
+TF_LOG_PROVIDER=DEBUG terraform plan 2>&1 | grep -i "auth\|credential\|token\|401\|403"
 ```
 
 ### Provider Errors
 
 ```bash
-# Capture full API responses
-TF_LOG=TRACE terraform apply 2>&1 | tee apply.log
+# Capture API requests and responses
+TF_LOG_PROVIDER=TRACE terraform apply 2>&1 | tee apply.log
 
 # Search for errors
 grep -i "error\|failed\|invalid" apply.log
 ```
 
-## Terraform Plan Debugging
-
-### Understand Plan Output
+### Plan Exit Code
 
 ```bash
-# Detailed plan with reasons for changes
+# The exit code tells CI whether there is a diff (drift detection)
 terraform plan -detailed-exitcode
 
 # Exit codes:
@@ -127,17 +122,17 @@ terraform show -json tfplan | jq '.resource_changes[] | select(.change.actions !
 ### Refresh and State Issues
 
 ```bash
-# Skip refresh to isolate issues
+# Plan against the recorded state, without reading the real resources
 terraform plan -refresh=false
 
-# Compare with refresh
-terraform plan -refresh=true
+# Show only what changed outside of Terraform
+terraform plan -refresh-only
 
-# Target specific resources
+# Limit the plan to one resource and its dependencies (for diagnosis, not for routine use)
 terraform plan -target=aws_instance.web
 ```
 
-## State Debugging
+### State Inspection
 
 ```bash
 # List all resources in state
@@ -146,133 +141,103 @@ terraform state list
 # Show specific resource
 terraform state show aws_instance.web
 
-# Pull state for inspection
+# Pull state for inspection (the file contains secrets, delete it afterwards)
 terraform state pull > state.json
 jq '.resources[] | select(.type == "aws_instance")' state.json
 ```
 
-## Crash Debugging
+### Crashes
+
+On a panic Terraform prints the stack trace to stderr. It does not write a crash log file. Run the command again with trace logging and attach the stack trace and the redacted log to the bug report:
 
 ```bash
-# Terraform creates crash.log on panic
-cat crash.log
-
-# Enable core dumps
-export TF_LOG=TRACE
-export TF_LOG_PATH="./crash_debug.log"
-terraform apply
+TF_LOG=TRACE TF_LOG_PATH="./trace.log" terraform apply
 ```
 
-## Network Debugging
+## Additional Context
 
-```bash
-# Debug HTTP requests
-export TF_LOG=TRACE
-export HTTPS_PROXY=http://localhost:8080  # Use with mitmproxy/Fiddler
+### Common Issues and Solutions
 
-terraform plan
-```
-
-## Common Issues and Solutions
-
-### Stuck on "Refreshing state..."
+#### Stuck on "Refreshing state..."
 
 ```bash
 # Likely: API rate limiting or network issues
-# Solution: Increase parallelism timeout
-terraform plan -parallelism=1
+# Lower the concurrency to stay under API rate limits (default: 10)
+terraform plan -parallelism=5
 
 # Or skip refresh temporarily
 terraform plan -refresh=false
 ```
 
-### "Resource already exists"
+#### "Resource already exists"
 
-```bash
-# Import the existing resource
-terraform import aws_instance.web i-1234567890abcdef0
+The resource exists but is not in the state. Import it with an `import` block (see `state-import`):
 
-# Or check for naming conflicts
-terraform state list | grep instance
+```hcl
+import {
+  to = aws_instance.web
+  id = "i-1234567890abcdef0"
+}
 ```
 
-### "Error acquiring state lock"
+```bash
+# Or check whether it is in the state under another address
+terraform state list | grep aws_instance
+```
+
+#### "Error acquiring the state lock"
+
+The error message prints the lock ID and who holds the lock. Another run is usually still in progress: wait for it. Remove the lock by hand only after confirming that no run is in progress, because unlocking a state that is in use can corrupt it.
 
 ```bash
-# Find and release stuck lock
+# S3 backend with use_lockfile: inspect the lock object
+aws s3 ls s3://my-terraform-state/prod/terraform.tfstate.tflock
+
+# Release a stale lock, LOCK_ID is the ID from the error message
 terraform force-unlock LOCK_ID
-
-# Check DynamoDB for lock
-aws dynamodb scan --table-name terraform-locks
 ```
 
-### Provider Plugin Errors
+#### Provider Plugin Errors
 
 ```bash
-# Clear plugin cache
-rm -rf .terraform/
+# Remove the installed providers and install the versions from the lock file again
+rm -rf .terraform/providers
+terraform init
 
-# Reinitialize
-terraform init -upgrade
-
-# Check provider versions
+# Check provider requirements
 terraform providers
 ```
 
-## Debugging Workflow
+`terraform init -upgrade` does more than reinstall: it selects newer provider versions and changes the lock file.
+
+### Debugging Script
 
 ```bash
 #!/bin/bash
-# debug-terraform.sh
+# debug-terraform.sh - run a terraform command with debug logging
+# The log can contain secrets: do not share it without redacting it
 
-set -e
+export TF_LOG=DEBUG
+export TF_LOG_PATH="./debug_$(date +%Y%m%d_%H%M%S).log"
 
 echo "=== Terraform Debug Session ==="
 echo "Timestamp: $(date)"
 echo "Directory: $(pwd)"
-echo ""
-
-# Capture environment
-echo "=== Environment ==="
 terraform version
 echo ""
 
-# Enable debugging
-export TF_LOG=DEBUG
-export TF_LOG_PATH="./debug_$(date +%Y%m%d_%H%M%S).log"
-
-# Run command
-echo "=== Running: terraform $@ ==="
+echo "=== Running: terraform $* ==="
 terraform "$@"
+status=$?
 
 echo ""
-echo "=== Debug log saved to: $TF_LOG_PATH ==="
-```
-
-## IDE Debugging
-
-### VSCode launch.json
-
-```json
-{
-  "version": "0.2.0",
-  "configurations": [
-    {
-      "name": "Terraform Plan",
-      "type": "node",
-      "request": "launch",
-      "program": "/usr/local/bin/terraform",
-      "args": ["plan"],
-      "env": {
-        "TF_LOG": "DEBUG"
-      },
-      "cwd": "${workspaceFolder}"
-    }
-  ]
-}
+echo "=== Exit code: $status, debug log saved to: $TF_LOG_PATH ==="
+exit "$status"
 ```
 
 ## References
 
 - [Debugging Terraform](https://developer.hashicorp.com/terraform/internals/debugging)
 - [Terraform Logs](https://developer.hashicorp.com/terraform/cli/config/environment-variables#tf_log)
+- [terraform plan](https://developer.hashicorp.com/terraform/cli/commands/plan)
+- [terraform force-unlock](https://developer.hashicorp.com/terraform/cli/commands/force-unlock)

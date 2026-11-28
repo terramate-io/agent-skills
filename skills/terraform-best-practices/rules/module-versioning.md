@@ -13,7 +13,7 @@ Unpinned module versions can break deployments when upstream changes occur. Alwa
 module "vpc" {
   source = "terraform-aws-modules/vpc/aws"
   # No version constraint - uses latest
-  
+
   name = "my-vpc"
   cidr = "10.0.0.0/16"
 }
@@ -24,41 +24,51 @@ module "internal_module" {
 }
 ```
 
-**Problem:** Module behavior can change unexpectedly between runs.
+**Problem:** Module behavior can change unexpectedly between runs. The dependency lock file does not help here: it records provider versions only, so Terraform selects the newest module version that the constraint allows on every `terraform init` in a fresh working directory.
 
 ## Correct
 
 ```hcl
-# Registry modules - use version constraint
+# Registry modules - pin the exact version
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
-  version = "5.1.2"  # Pinned to exact version
-  
+  version = "6.9.0"
+
   name = "my-vpc"
   cidr = "10.0.0.0/16"
 }
 
-# Allow minor updates (5.1.x)
-module "vpc_flexible" {
-  source  = "terraform-aws-modules/vpc/aws"
-  version = "~> 5.1.0"
-  
-  name = "my-vpc"
-  cidr = "10.0.0.0/16"
-}
-
-# Git modules - use ref
+# Git modules - pin a tag
 module "internal_module" {
   source = "git::https://github.com/org/modules.git//vpc?ref=v1.2.3"
 }
 
-# Git with commit SHA (most reproducible)
+# Git with a full commit SHA (a tag can be moved, a commit cannot)
 module "internal_module_sha" {
-  source = "git::https://github.com/org/modules.git//vpc?ref=abc123def456"
+  source = "git::https://github.com/org/modules.git//vpc?ref=0123456789abcdef0123456789abcdef01234567"
 }
 ```
 
-## Version Constraint Operators
+The `version` argument works only for modules from a registry. For Git sources the `ref` in the source address is the only way to select a version.
+
+### Recommended Strategy
+
+- **Third-party modules:** exact `version`, or a commit SHA for Git sources. Nothing else makes the selection reproducible, because module versions are not recorded in the lock file.
+- **In-house modules with reliable semantic versioning:** a range is acceptable where automatic patch updates are wanted.
+
+```hcl
+# In-house module from a private registry - allow patch updates (2.3.x)
+module "service" {
+  source  = "app.terraform.io/my-org/service/aws"
+  version = "~> 2.3.0"
+}
+```
+
+Use the same constraint in every environment. To roll a new module version out step by step, promote the version change from one environment to the next instead of keeping a looser constraint in development.
+
+## Additional Context
+
+### Version Constraint Operators
 
 | Operator | Example | Meaning |
 |----------|---------|---------|
@@ -66,36 +76,21 @@ module "internal_module_sha" {
 | `!=` | `!= 1.2.3` | Exclude version |
 | `>`, `>=`, `<`, `<=` | `>= 1.2.0` | Comparison |
 | `~>` | `~> 1.2.0` | Pessimistic (allows 1.2.x, not 1.3.0) |
+| `~>` | `~> 1.2` | Pessimistic (allows 1.x from 1.2, not 2.0) |
 
-## Recommended Strategy
+### Updating Versions
 
-```hcl
-# Production - pin exact versions
-module "prod_vpc" {
-  source  = "terraform-aws-modules/vpc/aws"
-  version = "5.1.2"
-}
+`.terraform.lock.hcl` records provider versions only. Module versions are fixed only by an exact `version` or by a `?ref=` in the source address.
 
-# Development - allow patch updates
-module "dev_vpc" {
-  source  = "terraform-aws-modules/vpc/aws"
-  version = "~> 5.1.0"
-}
-```
-
-## Updating Versions
-
-Use a dependency management tool or update manually:
+Use Renovate or Dependabot to raise pinned versions through pull requests. To update by hand, change the version in the configuration and run:
 
 ```bash
-# Check for updates
+# Download the module versions that the configuration now selects
 terraform init -upgrade
-
-# Lock file tracks exact versions
-cat .terraform.lock.hcl
 ```
 
 ## References
 
-- [Module Sources](https://developer.hashicorp.com/terraform/language/modules/sources)
+- [Module Sources](https://developer.hashicorp.com/terraform/language/modules/configuration)
 - [Version Constraints](https://developer.hashicorp.com/terraform/language/expressions/version-constraints)
+- [Dependency Lock File](https://developer.hashicorp.com/terraform/language/files/dependency-lock)

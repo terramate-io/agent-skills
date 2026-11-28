@@ -5,175 +5,251 @@
 
 ## Why It Matters
 
-Policy as code enforces organizational standards automatically, catching security violations and compliance issues before deployment. It shifts security left and scales governance.
+Policy as code checks every change against the organization's security and compliance rules before it is applied. The rules are versioned and reviewed like other code, and violations are reported in the pull request instead of in an audit after deployment.
 
 ## Incorrect
 
 ```hcl
-# No policy enforcement - security issues reach production
-resource "aws_s3_bucket" "data" {
-  bucket = "my-data"
-  # No encryption - violates policy
-  # No logging - violates compliance
-  # Discovered in security audit months later
+# No policy checks: these reach production and are found in a later audit
+resource "aws_db_instance" "main" {
+  identifier        = "orders"
+  engine            = "postgres"
+  instance_class    = "db.t4g.micro"
+  allocated_storage = 20
+  # storage_encrypted is not set: the storage is unencrypted
+  # No tags: nobody knows who owns the database
+  # ...
 }
 
-resource "aws_security_group_rule" "ssh" {
-  type        = "ingress"
-  from_port   = 22
-  to_port     = 22
-  cidr_blocks = ["0.0.0.0/0"]  # Open to world - security risk
+resource "aws_vpc_security_group_ingress_rule" "ssh" {
+  security_group_id = aws_security_group.web.id
+  cidr_ipv4         = "0.0.0.0/0" # SSH open to the internet
+  from_port         = 22
+  to_port           = 22
+  ip_protocol       = "tcp"
 }
 ```
 
 ## Correct
 
 ```bash
-# Automated policy checks in CI/CD
+# Scan the configuration (no plan and no credentials needed)
+trivy config --exit-code 1 .
+checkov -d .
+
+# Check the plan against the organization's own policies before apply
 terraform plan -out=tfplan
 terraform show -json tfplan > tfplan.json
-
-# Run policy checks before apply
 conftest test tfplan.json -p policy/
-checkov -d .
-tfsec .
 ```
 
-## Tools Overview
+## Additional Context
+
+### Tools Overview
 
 | Tool | Use Case | Integration |
 |------|----------|-------------|
-| Sentinel | HashiCorp Enterprise | Terraform Cloud/Enterprise |
-| OPA/Conftest | Open source | CI/CD, local |
-| Checkov | Security scanning | CI/CD, local |
-| tfsec | Security scanning | CI/CD, local |
-| Terramate | Stack policies | CI/CD, local |
+| OPA/Conftest | Custom policies in Rego, evaluated against the plan JSON | CI/CD, local |
+| Checkov | Built-in security and compliance checks | CI/CD, local |
+| Trivy | Built-in misconfiguration checks (`trivy config`, successor to tfsec) | CI/CD, local |
+| Sentinel | Custom policies in the Sentinel language | HCP Terraform, Terraform Enterprise |
+| Terramate | Runs the tools above in every stack or in changed stacks | CI/CD, local |
 
-## OPA/Conftest Example
+tfsec is superseded by Trivy: the tfsec maintainers moved its checks to Trivy and direct users to `trivy config`.
+
+### OPA/Conftest
+
+Conftest 0.60 and later and OPA 1.0 and later parse Rego v1 syntax by default: rules are written as `deny contains msg if { ... }`. The older form `deny[msg] { ... }` is rejected.
+
+Policies read the plan JSON. Each entry of `resource_changes` has `address`, `mode`, `type`, and `change.after` with the planned attribute values. `change.after` is `null` for a resource that is deleted, and attributes whose value is not known until apply are absent from it.
 
 ```rego
 # policy/terraform.rego
 package main
 
-# Deny S3 buckets without encryption
-deny[msg] {
-  resource := input.resource_changes[_]
-  resource.type == "aws_s3_bucket"
-  resource.change.after.server_side_encryption_configuration == null
-  
-  msg := sprintf("S3 bucket '%s' must have encryption enabled", [resource.name])
+required_tags := {"Environment", "Owner", "Project"}
+
+# Managed resources that exist after the change (skips data sources and deletions)
+resources contains rc if {
+	some rc in input.resource_changes
+	rc.mode == "managed"
+	rc.change.after != null
 }
 
-# Deny public security groups
-deny[msg] {
-  resource := input.resource_changes[_]
-  resource.type == "aws_security_group_rule"
-  resource.change.after.cidr_blocks[_] == "0.0.0.0/0"
-  resource.change.after.type == "ingress"
-  
-  msg := sprintf("Security group rule '%s' allows ingress from 0.0.0.0/0", [resource.name])
+# Deny RDS instances without storage encryption
+deny contains msg if {
+	some rc in resources
+	rc.type == "aws_db_instance"
+	rc.change.after.storage_encrypted != true
+	msg := sprintf("%s: storage_encrypted must be true", [rc.address])
 }
 
-# Require tags
-deny[msg] {
-  resource := input.resource_changes[_]
-  required_tags := {"Environment", "Owner", "Project"}
-  provided_tags := {tag | resource.change.after.tags[tag]}
-  missing := required_tags - provided_tags
-  count(missing) > 0
-  
-  msg := sprintf("Resource '%s' missing required tags: %v", [resource.name, missing])
+# Deny SSH from anywhere
+deny contains msg if {
+	some rc in resources
+	rc.type == "aws_vpc_security_group_ingress_rule"
+	rc.change.after.cidr_ipv4 == "0.0.0.0/0"
+	includes_port(rc.change.after, 22)
+	msg := sprintf("%s: allows SSH from 0.0.0.0/0", [rc.address])
+}
+
+deny contains msg if {
+	some rc in resources
+	rc.type == "aws_security_group_rule"
+	rc.change.after.type == "ingress"
+	"0.0.0.0/0" in rc.change.after.cidr_blocks
+	includes_port(rc.change.after, 22)
+	msg := sprintf("%s: allows SSH from 0.0.0.0/0", [rc.address])
+}
+
+# Require tags on every resource type that has a tags argument
+deny contains msg if {
+	some rc in resources
+	"tags" in object.keys(rc.change.after)
+	missing := required_tags - tag_keys(rc.change.after)
+	count(missing) > 0
+	msg := sprintf("%s: missing required tags %v", [rc.address, sort(missing)])
+}
+
+includes_port(rule, port) if {
+	rule.from_port <= port
+	rule.to_port >= port
+}
+
+# Protocol "-1" means all protocols and all ports
+includes_port(rule, _) if rule.ip_protocol == "-1"
+
+includes_port(rule, _) if rule.protocol == "-1"
+
+# Keys of tags and tags_all. tags_all includes the provider's default_tags and
+# is absent from the plan while its value is unknown.
+tag_keys(after) := {key |
+	some field in ["tags", "tags_all"]
+	some key, _ in after[field]
 }
 ```
 
-### Running Conftest
-
 ```bash
-# Generate plan JSON
+# Generate the plan JSON
 terraform plan -out=tfplan
 terraform show -json tfplan > tfplan.json
 
-# Run policy check
+# Evaluate the policies; exits non-zero when a deny rule matches
 conftest test tfplan.json -p policy/
 ```
 
-## Checkov Example
+For the two resources of the `Incorrect` example above, Conftest prints:
+
+```text
+FAIL - tfplan.json - main - aws_db_instance.main: missing required tags ["Environment", "Owner", "Project"]
+FAIL - tfplan.json - main - aws_db_instance.main: storage_encrypted must be true
+FAIL - tfplan.json - main - aws_vpc_security_group_ingress_rule.ssh: allows SSH from 0.0.0.0/0
+FAIL - tfplan.json - main - aws_vpc_security_group_ingress_rule.ssh: missing required tags ["Environment", "Owner", "Project"]
+```
+
+The plan file and the plan JSON contain all attribute values in clear text, including values marked as sensitive. Do not publish them as build artifacts.
+
+### Checkov
+
+Checkov reads `.checkov.yaml` from the scanned directory. Without a `check` list it runs all checks, which is the usual setup. `skip-check` disables individual checks and `soft-fail-on` reports a check without failing the run.
 
 ```yaml
 # .checkov.yaml
 framework:
   - terraform
 
-check:
-  - CKV_AWS_18  # S3 bucket logging
-  - CKV_AWS_19  # S3 bucket encryption
-  - CKV_AWS_21  # S3 bucket versioning
-  
 skip-check:
-  - CKV_AWS_144  # Skip cross-region replication (not needed)
+  - CKV_AWS_144 # S3 cross-region replication is not required
 
 soft-fail-on:
-  - CKV_AWS_33  # Warn but don't fail on KMS rotation
+  - CKV_AWS_7 # KMS key rotation: report, but do not fail
 ```
 
 ```bash
-# Run Checkov
-checkov -d . --config-file .checkov.yaml
+checkov -d .
 ```
 
-## tfsec Example
+### Trivy
 
-```yaml
-# .tfsec/config.yml
-severity_overrides:
-  AWS002: ERROR    # S3 bucket without logging
-  AWS017: WARNING  # S3 bucket without versioning
-
-exclude:
-  - AWS089  # CloudWatch log group encryption
-```
+`trivy config` scans Terraform files for misconfigurations. It exits with status 0 even when it finds problems unless `--exit-code` is set.
 
 ```bash
-# Run tfsec
-tfsec . --config-file .tfsec/config.yml
+# Fail on HIGH and CRITICAL findings
+trivy config --severity HIGH,CRITICAL --exit-code 1 .
 ```
 
-## CI/CD Integration
+Accepted findings are listed by ID in `.trivyignore`:
+
+```text
+# .trivyignore
+# Public ACLs are blocked at the account level
+AWS-0086
+```
+
+### CI/CD Integration
 
 ```yaml
-# GitHub Actions
+# .github/workflows/policy.yml
 name: Terraform Policy Check
 
 on: [pull_request]
 
+permissions:
+  contents: read
+  id-token: write # OIDC token for configure-aws-credentials
+
 jobs:
   policy:
     runs-on: ubuntu-latest
+    env:
+      CONFTEST_VERSION: 0.71.1
     steps:
-      - uses: actions/checkout@v4
-      
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
-        
-      - name: Terraform Plan
-        run: |
-          terraform init
-          terraform plan -out=tfplan
-          terraform show -json tfplan > tfplan.json
-          
-      - name: Run Checkov
-        uses: bridgecrewio/checkov-action@master
+      - uses: actions/checkout@v7
+
+      - name: Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+
+      - name: Checkov
+        uses: bridgecrewio/checkov-action@v12
         with:
           directory: .
-          
-      - name: Run Conftest
-        uses: instrumenta/conftest-action@master
+          framework: terraform
+
+      - uses: hashicorp/setup-terraform@v4
         with:
-          files: tfplan.json
-          policy: policy/
+          terraform_version: 1.17.2
+          # The wrapper copies stdout of every terraform call into step outputs; keep the plan JSON out of them
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/terraform-plan
+          aws-region: us-east-1
+
+      - name: Terraform Plan
+        run: |
+          terraform init -input=false
+          terraform plan -input=false -out=tfplan
+          terraform show -json tfplan > tfplan.json
+
+      - name: Install Conftest
+        run: |
+          curl -sSLO "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          tar xzf "conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" conftest
+          sudo install conftest /usr/local/bin/
+
+      - name: Conftest
+        run: conftest test tfplan.json -p policy/
 ```
 
-## Terramate Policies
+### Run the Checks per Stack with Terramate
+
+Terramate has no policy engine of its own. A Terramate script defines the sequence of checks once, and `terramate script run` executes it in every stack, or only in changed stacks with `--changed`. Scripts are an experimental feature that must be enabled in the project configuration.
 
 ```hcl
 # terramate.tm.hcl
@@ -184,21 +260,35 @@ terramate {
 }
 
 script "validate" {
-  description = "Run all validations"
-  
+  name        = "Validate"
+  description = "Run validation and policy checks in a stack"
+
   job {
     commands = [
+      ["terraform", "init", "-backend=false", "-input=false"],
       ["terraform", "validate"],
-      ["tfsec", "."],
+      ["trivy", "config", "--exit-code", "1", "."],
       ["checkov", "-d", "."],
     ]
   }
 }
 ```
 
+```bash
+# Show the script and the stacks it applies to
+terramate script info validate
+
+# Run it in all stacks, or only in stacks changed in the current branch
+terramate script run validate
+terramate script run --changed validate
+```
+
 ## References
 
-- [OPA Terraform](https://www.openpolicyagent.org/docs/latest/terraform/)
+- [OPA: Terraform](https://www.openpolicyagent.org/docs/terraform)
+- [Conftest](https://www.conftest.dev/)
+- [Terraform JSON Output Format](https://developer.hashicorp.com/terraform/internals/json-format)
 - [Checkov](https://www.checkov.io/)
-- [tfsec](https://aquasecurity.github.io/tfsec/)
+- [Trivy Misconfiguration Scanning](https://trivy.dev/docs/latest/scanner/misconfiguration/)
 - [Sentinel](https://developer.hashicorp.com/sentinel)
+- [Terramate Scripts](https://terramate.io/docs/cli/orchestration/scripts)

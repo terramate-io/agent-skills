@@ -9,7 +9,7 @@ Audit logs provide accountability, support troubleshooting, enable compliance, a
 
 ## Incorrect
 
-```bash
+```text
 # No logging in place
 # "Who changed the security group last week?"
 # "I don't know, check with everyone on the team"
@@ -49,18 +49,19 @@ resource "aws_cloudtrail" "main" {
   include_global_service_events = true
   is_multi_region_trail         = true
   enable_log_file_validation    = true
-  
+
   event_selector {
     read_write_type           = "All"
     include_management_events = true
   }
 }
 
-# GCP Audit Logs (enabled by default)
+# GCP Cloud Audit Logs: Admin Activity logs are always on.
+# Data Access logs are off by default; this enables them for all services.
 resource "google_project_iam_audit_config" "all" {
   project = var.project_id
   service = "allServices"
-  
+
   audit_log_config {
     log_type = "ADMIN_READ"
   }
@@ -74,10 +75,10 @@ resource "google_project_iam_audit_config" "all" {
 
 # Azure Activity Log
 resource "azurerm_monitor_diagnostic_setting" "activity_log" {
-  name                       = "activity-log-to-storage"
-  target_resource_id         = data.azurerm_subscription.current.id
-  storage_account_id         = azurerm_storage_account.audit.id
-  
+  name               = "activity-log-to-storage"
+  target_resource_id = data.azurerm_subscription.current.id
+  storage_account_id = azurerm_storage_account.audit.id
+
   enabled_log {
     category = "Administrative"
   }
@@ -93,7 +94,7 @@ resource "azurerm_monitor_diagnostic_setting" "activity_log" {
 # Enable versioning on state bucket
 resource "aws_s3_bucket_versioning" "state" {
   bucket = aws_s3_bucket.terraform_state.id
-  
+
   versioning_configuration {
     status = "Enabled"
   }
@@ -111,19 +112,20 @@ resource "aws_s3_bucket_logging" "state" {
 ### Layer 4: CI/CD Pipeline Logs
 
 ```yaml
-# GitHub Actions - logs preserved automatically
-- name: Terraform Apply
-  run: terraform apply -auto-approve
-  # Output captured in workflow run logs
-
-# Include metadata in logs
-- name: Log Deployment Info
+# Excerpt from the steps of a GitHub Actions apply job.
+# The run log records who triggered the run, the commit, and the full output.
+- name: Log deployment info
   run: |
     echo "Deployer: ${{ github.actor }}"
     echo "Commit: ${{ github.sha }}"
     echo "Ref: ${{ github.ref }}"
     echo "Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+- name: Terraform Apply
+  run: terraform apply -input=false tfplan
 ```
+
+The CI run log and the cloud provider audit log are the audit record of an apply. Do not build one inside the configuration with `null_resource` and `local-exec`: a `timestamp()` trigger produces a change on every plan, and the file is written to the disk of a runner that is discarded.
 
 ### Centralized Logging
 
@@ -135,16 +137,30 @@ resource "aws_cloudtrail" "main" {
   cloud_watch_logs_role_arn  = aws_iam_role.cloudtrail.arn
 }
 
+# The alarm needs a metric. This filter creates it from the CloudTrail log group.
+resource "aws_cloudwatch_log_metric_filter" "unauthorized_api_calls" {
+  name           = "unauthorized-api-calls"
+  log_group_name = aws_cloudwatch_log_group.cloudtrail.name
+  pattern        = "{ ($.errorCode = \"*UnauthorizedOperation\") || ($.errorCode = \"AccessDenied*\") }"
+
+  metric_transformation {
+    name      = "UnauthorizedAPICalls"
+    namespace = "CloudTrailMetrics"
+    value     = "1"
+  }
+}
+
 # Create alerts for important events
 resource "aws_cloudwatch_metric_alarm" "unauthorized_api_calls" {
   alarm_name          = "unauthorized-api-calls"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
-  metric_name         = "UnauthorizedAPICalls"
-  namespace           = "CloudTrailMetrics"
+  metric_name         = aws_cloudwatch_log_metric_filter.unauthorized_api_calls.metric_transformation[0].name
+  namespace           = aws_cloudwatch_log_metric_filter.unauthorized_api_calls.metric_transformation[0].namespace
   period              = 300
   statistic           = "Sum"
   threshold           = 0
+  treat_missing_data  = "notBreaching"
   alarm_description   = "Unauthorized API calls detected"
   alarm_actions       = [aws_sns_topic.alerts.arn]
 }
@@ -156,7 +172,7 @@ resource "aws_cloudwatch_metric_alarm" "unauthorized_api_calls" {
 # Retain logs for compliance
 resource "aws_cloudwatch_log_group" "terraform" {
   name              = "/terraform/deployments"
-  retention_in_days = 365  # Adjust based on compliance requirements
+  retention_in_days = 365 # Adjust based on compliance requirements
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "audit_logs" {
@@ -172,7 +188,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "audit_logs" {
     }
 
     expiration {
-      days = 2555  # 7 years for compliance
+      days = 2555 # 7 years for compliance
     }
   }
 }
@@ -181,41 +197,31 @@ resource "aws_s3_bucket_lifecycle_configuration" "audit_logs" {
 ### Query Audit Logs
 
 ```bash
-# AWS CloudTrail - find who modified security groups
+# AWS CloudTrail - find who modified security groups in the last 7 days
+# (GNU date; on macOS use: date -u -v-7d +%Y-%m-%dT%H:%M:%SZ)
 aws cloudtrail lookup-events \
   --lookup-attributes AttributeKey=EventName,AttributeValue=AuthorizeSecurityGroupIngress \
-  --start-time 2024-01-01 \
-  --end-time 2024-01-31
+  --start-time "$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)" \
+  --query 'Events[].[EventTime,Username,EventName]' \
+  --output table
 
-# Find all Terraform-initiated changes (by user agent)
+# Find EC2 changes made through Terraform or OpenTofu (by user agent)
 aws cloudtrail lookup-events \
   --lookup-attributes AttributeKey=EventSource,AttributeValue=ec2.amazonaws.com \
-  | jq '.Events[] | select(.CloudTrailEvent | contains("terraform"))'
+  --output json \
+  | jq '.Events[] | select((.CloudTrailEvent | fromjson | .userAgent // "") | test("terraform-provider-aws"))'
 ```
 
-### Terraform-Specific Logging
+`lookup-events` searches management events of the last 90 days in one Region. For older events, query the trail's S3 bucket with Athena or use CloudTrail Lake.
 
-```hcl
-# Log all Terraform operations
-resource "null_resource" "log_apply" {
-  triggers = {
-    always_run = timestamp()
-  }
+## Additional Context
 
-  provisioner "local-exec" {
-    command = <<-EOT
-      echo '{"timestamp":"${timestamp()}","user":"${var.deployer}","action":"apply","workspace":"${terraform.workspace}"}' >> terraform-audit.log
-    EOT
-  }
-}
-```
-
-## What to Track
+### What to Track
 
 | Event | Source | Retention |
 |-------|--------|-----------|
 | Code changes | Git | Forever |
-| API calls | CloudTrail/Stackdriver | 1-7 years |
+| API calls | CloudTrail / Cloud Audit Logs / Azure Activity Log | 1-7 years |
 | State changes | S3 versioning | 1 year |
 | Pipeline runs | CI/CD logs | 90 days |
 | Access attempts | CloudTrail | 1 year |
@@ -223,5 +229,5 @@ resource "null_resource" "log_apply" {
 ## References
 
 - [AWS CloudTrail](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/)
-- [GCP Audit Logs](https://cloud.google.com/logging/docs/audit)
-- [Azure Activity Logs](https://docs.microsoft.com/en-us/azure/azure-monitor/essentials/activity-log)
+- [GCP Audit Logs](https://docs.cloud.google.com/logging/docs/audit)
+- [Azure Activity Logs](https://learn.microsoft.com/en-us/azure/azure-monitor/fundamentals/activity-log)

@@ -29,17 +29,19 @@ module "infra1" {
 }
 ```
 
-**Problem:** Inconsistent naming makes modules hard to discover and understand. No indication of provider or purpose.
+**Problem:** Inconsistent naming makes modules hard to discover and understand. The names do not say what the modules manage.
 
 ## Correct
 
-### Standard Naming Convention
+### Module Repositories
 
-For reusable modules (especially public/registry modules):
+A module that lives in its own repository is named:
 
-```
+```text
 terraform-<PROVIDER>-<NAME>
 ```
+
+The Terraform Registry requires this three-part name for published modules. `<NAME>` can contain further hyphens. Use the same convention for private module repositories.
 
 **Examples:**
 - `terraform-aws-vpc` - AWS VPC module
@@ -48,109 +50,87 @@ terraform-<PROVIDER>-<NAME>
 - `terraform-google-network` - GCP network module
 - `terraform-azurerm-aks` - Azure AKS module
 
-### Directory Structure
+```hcl
+# Registry module: the repository terraform-aws-vpc is addressed as <NAMESPACE>/vpc/aws
+module "vpc" {
+  source  = "terraform-aws-modules/vpc/aws"
+  version = "6.9.0"
 
+  name = "my-vpc"
+  cidr = "10.0.0.0/16"
+}
 ```
+
+```hcl
+# Git module
+module "vpc" {
+  source = "git::https://github.com/myorg/terraform-aws-vpc.git?ref=v1.0.0"
+
+  name = "my-vpc"
+  cidr = "10.0.0.0/16"
+}
+```
+
+### Local Modules
+
+The repository naming convention does not apply to directories. Modules inside a repository live in `modules/<name>/`, named after what they manage:
+
+```text
 modules/
-├── terraform-aws-vpc/
+├── vpc/
 │   ├── main.tf
 │   ├── variables.tf
 │   ├── outputs.tf
 │   ├── versions.tf
 │   └── README.md
-├── terraform-aws-eks/
-│   ├── main.tf
-│   ├── variables.tf
-│   ├── outputs.tf
-│   └── README.md
+└── eks/
+    ├── main.tf
+    ├── variables.tf
+    ├── outputs.tf
+    ├── versions.tf
+    └── README.md
 ```
-
-### Module Usage
 
 ```hcl
-# Registry module
 module "vpc" {
-  source  = "terraform-aws-modules/vpc/aws"
-  version = "5.1.2"
-  
-  name = "my-vpc"
-  cidr = "10.0.0.0/16"
-}
+  source = "./modules/vpc"
 
-# Local module following convention
-module "vpc" {
-  source = "./modules/terraform-aws-vpc"
-  
-  name = "my-vpc"
-  cidr = "10.0.0.0/16"
-}
-
-# Git module
-module "vpc" {
-  source = "git::https://github.com/myorg/terraform-aws-vpc.git?ref=v1.0.0"
-  
   name = "my-vpc"
   cidr = "10.0.0.0/16"
 }
 ```
 
-### Internal/Private Modules
-
-For internal modules, you can use shorter names but maintain consistency:
-
-```hcl
-# Option 1: Keep full convention
-module "vpc" {
-  source = "./modules/terraform-aws-vpc"
-}
-
-# Option 2: Shorter internal convention (if consistent)
-module "vpc" {
-  source = "./modules/aws-vpc"  # Still indicates provider
-}
-
-# Option 3: Organization-specific prefix
-module "vpc" {
-  source = "./modules/acme-aws-vpc"  # acme = company name
-}
-```
+If a repository holds modules for several providers, add the provider to the directory name consistently (`modules/aws-vpc`, `modules/google-network`).
 
 ### Naming Guidelines
 
-1. **Use kebab-case** - `terraform-aws-vpc`, not `terraform_aws_vpc` or `terraformAwsVpc`
-2. **Include provider** - Makes it clear which cloud provider
-3. **Be descriptive** - `terraform-aws-vpc` is better than `terraform-aws-networking`
-4. **Avoid abbreviations** - `terraform-aws-database` not `terraform-aws-db`
-5. **Use singular** - `terraform-aws-instance` not `terraform-aws-instances`
+1. **Use kebab-case for repositories and directories** - `terraform-aws-vpc`, not `terraform_aws_vpc` or `terraformAwsVpc`
+2. **Name the module after what it manages** - `terraform-aws-vpc` is better than `terraform-aws-networking`
+3. **Use singular** - `terraform-aws-instance` not `terraform-aws-instances`
+4. **Use one pattern for all modules** - no `-module` suffix on some directories and not on others
 
 ### Module Variable Naming
 
+Inside a single-purpose module the module already provides the context, so short names are fine. `terraform-aws-modules/vpc/aws` uses `name` and `cidr`:
+
 ```hcl
-# Variables should match module purpose
-variable "vpc_name" {
+variable "name" {
   type        = string
   description = "Name of the VPC"
 }
 
-variable "vpc_cidr" {
+variable "cidr" {
   type        = string
   description = "CIDR block for the VPC"
 }
-
-# Avoid generic names
-variable "name" {  # Too generic
-  type = string
-}
-
-variable "cidr" {  # Too generic
-  type = string
-}
 ```
+
+Add a prefix when a module configures more than one kind of object, so that it is clear which one a variable belongs to (`cluster_name`, `node_group_name`). Use snake_case for variables, outputs, locals and resource names.
 
 ### Module Output Naming
 
 ```hcl
-# Outputs should be descriptive and prefixed
+# Name outputs after the object and the attribute
 output "vpc_id" {
   value       = aws_vpc.main.id
   description = "ID of the VPC"
@@ -172,39 +152,39 @@ output "public_subnet_ids" {
 Within modules, use consistent resource naming:
 
 ```hcl
-# Use descriptive names
 resource "aws_vpc" "main" {
-  # Main VPC resource
+  cidr_block = var.cidr
 }
 
 resource "aws_subnet" "public" {
-  # Public subnet
+  count      = length(var.public_subnets)
+  vpc_id     = aws_vpc.main.id
+  cidr_block = var.public_subnets[count.index]
 }
 
 resource "aws_subnet" "private" {
-  # Private subnet
+  count      = length(var.private_subnets)
+  vpc_id     = aws_vpc.main.id
+  cidr_block = var.private_subnets[count.index]
 }
-
-# Avoid generic names
-resource "aws_vpc" "vpc" {  # Redundant
-resource "aws_subnet" "subnet1" {  # Non-descriptive
 ```
+
+Do not repeat the resource type in the name (`aws_vpc.vpc`) and do not number resources (`aws_subnet.subnet1`).
 
 ## Additional Context
 
 ### Registry Module Naming
 
-When publishing to Terraform Registry:
-- Follow `terraform-<PROVIDER>-<NAME>` pattern
-- Check for naming conflicts
-- Use descriptive, searchable names
-- Consider SEO (what will users search for?)
+When publishing to the Terraform Registry:
+- The repository must be a public GitHub repository named `terraform-<PROVIDER>-<NAME>`
+- Releases are Git tags in the form `x.y.z`, optionally prefixed with `v`
+- Check for naming conflicts in your namespace
 
 ### Module Documentation
 
-Include naming in README:
+Name the module in the README the way callers address it:
 
-```markdown
+````text
 # terraform-aws-vpc
 
 Terraform module for creating AWS VPC infrastructure.
@@ -214,15 +194,16 @@ Terraform module for creating AWS VPC infrastructure.
 ```hcl
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
-  version = "5.1.2"
-  
+  version = "6.9.0"
+
   name = "my-vpc"
   cidr = "10.0.0.0/16"
 }
 ```
-```
+````
 
 ## References
 
-- [Terraform Registry Module Naming](https://www.terraform.io/docs/registry/modules/publish.html)
-- [terraform-aws-modules Naming Convention](https://github.com/terraform-aws-modules)
+- [Publishing Modules](https://developer.hashicorp.com/terraform/registry/modules/publish)
+- [Standard Module Structure](https://developer.hashicorp.com/terraform/language/modules/develop/structure)
+- [terraform-aws-modules](https://github.com/terraform-aws-modules)

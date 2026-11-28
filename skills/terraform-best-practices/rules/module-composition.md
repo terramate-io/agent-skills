@@ -13,21 +13,21 @@ Composable modules can be combined like building blocks to create complex infras
 # monolithic module that does everything
 module "infrastructure" {
   source = "./modules/infrastructure"
-  
+
   # VPC settings
   vpc_cidr = "10.0.0.0/16"
-  
+
   # EKS settings
-  cluster_name    = "prod"
-  node_count      = 3
-  
+  cluster_name = "prod"
+  node_count   = 3
+
   # RDS settings
-  db_name         = "myapp"
+  db_name           = "myapp"
   db_instance_class = "db.t3.medium"
-  
+
   # ElastiCache settings
   cache_node_type = "cache.t3.micro"
-  
+
   # ... 50 more variables
 }
 ```
@@ -68,32 +68,30 @@ output "private_subnet_ids" {
 # Root module wires modules together via outputs
 module "networking" {
   source = "./modules/networking"
-  
+
   vpc_cidr           = "10.0.0.0/16"
   availability_zones = var.availability_zones
 }
 
 module "eks" {
   source = "./modules/eks"
-  
+
   cluster_name = "${var.project}-cluster"
-  vpc_id       = module.networking.vpc_id           # Output → Input
+  vpc_id       = module.networking.vpc_id # Output → Input
   subnet_ids   = module.networking.private_subnet_ids
 }
 
 module "database" {
   source = "./modules/rds"
-  
-  identifier     = "${var.project}-db"
-  vpc_id         = module.networking.vpc_id
-  subnet_ids     = module.networking.private_subnet_ids
-  
+
+  identifier = "${var.project}-db"
+  vpc_id     = module.networking.vpc_id
+  subnet_ids = module.networking.private_subnet_ids
+
   # Cross-module reference
   allowed_security_groups = [module.eks.node_security_group_id]
 }
 ```
-
-## Composition Patterns
 
 ### Use Shared Data via Locals
 
@@ -122,36 +120,28 @@ module "eks" {
 module "monitoring" {
   source = "./modules/monitoring"
   count  = var.enable_monitoring ? 1 : 0
-  
+
   vpc_id = module.vpc.vpc_id
 }
 ```
 
-## Module Interface Design
+## Additional Context
 
-Keep interfaces minimal - expose what's needed, hide implementation details:
+### Module Interface Design
+
+Keep interfaces minimal: expose what callers need and hide implementation details.
 
 ```hcl
-# Good - focused interface with sensible defaults
+# Focused interface with sensible defaults
 module "s3_bucket" {
   source = "./modules/s3"
-  
+
   name       = "my-bucket"
   versioning = true
 }
-
-# Avoid - leaky abstraction exposing every option
-module "s3_bucket" {
-  source = "./modules/s3"
-  
-  name               = "my-bucket"
-  versioning         = true
-  lifecycle_rules    = [...]
-  cors_rules         = [...]
-  replication_config = {...}
-  # Exposing every S3 option defeats the purpose of abstraction
-}
 ```
+
+Avoid a module that passes every argument of the underlying resources through as a variable (lifecycle rules, CORS rules, replication configuration and so on). Such a module adds no abstraction over the resources it wraps.
 
 ## References
 

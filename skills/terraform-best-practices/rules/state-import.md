@@ -20,45 +20,11 @@ terraform plan
 
 ## Correct
 
-### Step 1: Write the Configuration
+Use `import` blocks. The import is part of the plan, so it is reviewed in a pull request and applied by CI like any other change. Import blocks require Terraform 1.5 or later and work in every OpenTofu release.
+
+### Step 1: Declare the Import and Write the Configuration
 
 ```hcl
-# First, write the resource configuration
-resource "aws_instance" "web" {
-  ami           = "ami-12345678"
-  instance_type = "t3.micro"
-  subnet_id     = "subnet-abc123"
-  
-  tags = {
-    Name = "production-web-server"
-  }
-}
-```
-
-### Step 2: Import the Resource
-
-```bash
-# Import existing resource into state
-terraform import aws_instance.web i-1234567890abcdef0
-
-# Verify import
-terraform state show aws_instance.web
-```
-
-### Step 3: Adjust Configuration
-
-```bash
-# Run plan to see differences
-terraform plan
-
-# Update your configuration to match the actual resource
-# Repeat until plan shows no changes
-```
-
-### Import Block (Terraform 1.5+)
-
-```hcl
-# Declarative import - preferred method
 import {
   to = aws_instance.web
   id = "i-1234567890abcdef0"
@@ -67,24 +33,46 @@ import {
 resource "aws_instance" "web" {
   ami           = "ami-12345678"
   instance_type = "t3.micro"
-  # ...
+  subnet_id     = "subnet-abc123"
+
+  tags = {
+    Name = "production-web-server"
+  }
 }
 ```
 
+### Step 2: Plan, Adjust, Apply
+
 ```bash
-# Generate configuration from import
+terraform plan
+# Plan: 1 to import, 0 to add, 0 to change, 0 to destroy.
+
+# If the plan also shows changes, update the configuration to match the
+# real resource and plan again. Apply when only the import is left.
+terraform apply
+```
+
+After the apply the `import` block has no further effect. Remove it, or keep it as a record.
+
+### Generating the Configuration
+
+If the `resource` block does not exist yet, Terraform can write it. Declare only the `import` block and run:
+
+```bash
+# generated.tf must not exist yet
 terraform plan -generate-config-out=generated.tf
 ```
 
-### Bulk Import with for_each
+Configuration generation is marked experimental. Treat the generated file as a draft: it contains literal values only, so remove arguments that repeat provider defaults, replace literals with references and variables, then plan again.
+
+### Bulk Import with for_each (Terraform 1.7+, OpenTofu 1.7+)
 
 ```hcl
-# Import multiple resources
 locals {
   existing_instances = {
-    "web-1" = "i-111111111"
-    "web-2" = "i-222222222"
-    "web-3" = "i-333333333"
+    "web-1" = "i-0aaaaaaaaaaaaaaa1"
+    "web-2" = "i-0aaaaaaaaaaaaaaa2"
+    "web-3" = "i-0aaaaaaaaaaaaaaa3"
   }
 }
 
@@ -101,100 +89,100 @@ resource "aws_instance" "web" {
 }
 ```
 
-### Common Import Commands
+`-generate-config-out` does not work with `for_each` imports. Write the `resource` block yourself.
 
-```bash
-# AWS Examples
-terraform import aws_vpc.main vpc-abc123
-terraform import aws_subnet.public subnet-abc123
-terraform import aws_security_group.web sg-abc123
-terraform import aws_db_instance.main mydb
-terraform import aws_s3_bucket.data my-bucket-name
-terraform import aws_iam_role.app my-role-name
+### Import IDs
 
-# Module resources
-terraform import module.vpc.aws_vpc.this vpc-abc123
+Each resource type defines its own import ID format. It is documented in the "Import" section of the resource's provider documentation.
 
-# Resources with complex IDs
-terraform import 'aws_route53_record.www["A"]' 'Z123456_example.com_A'
+```hcl
+import {
+  to = aws_s3_bucket.data
+  id = "my-bucket-name"
+}
+
+# Resource inside a module
+import {
+  to = module.vpc.aws_vpc.this
+  id = "vpc-abc123"
+}
+
+# Composite ID: zone ID, record name, record type
+import {
+  to = aws_route53_record.www
+  id = "Z123456_example.com_A"
+}
 ```
 
 ### Import Strategy for Large Environments
 
-```bash
-# 1. Inventory existing resources
-aws ec2 describe-instances --query 'Reservations[].Instances[].InstanceId'
+1. Inventory the existing resources, for example with `aws ec2 describe-instances --query 'Reservations[].Instances[].InstanceId'`.
+2. Write `import` blocks for them.
+3. Run `terraform plan -generate-config-out=generated.tf` to draft the `resource` blocks.
+4. Review and refactor the generated code until the plan shows imports only.
+5. Apply.
+6. Remove the `import` blocks.
 
-# 2. Create import script
-#!/bin/bash
-terraform import aws_instance.web[0] i-111111111
-terraform import aws_instance.web[1] i-222222222
-terraform import aws_instance.web[2] i-333333333
+Terraform 1.14 or later can do steps 1 to 3 with `terraform query`: `list` blocks in a `.tfquery.hcl` file search the provider for existing resources, and `terraform query -generate-config-out=generated.tf` writes `import` and `resource` blocks for the results. The provider must support list resources for the resource type. OpenTofu has no `query` command.
 
-# 3. Run imports
-chmod +x import.sh
-./import.sh
+### Fallback: the import Command
 
-# 4. Generate configurations
-terraform plan -generate-config-out=imported.tf
-
-# 5. Review and refactor generated code
-```
-
-### Tools for Bulk Import
-
-Several tools help with large-scale imports:
+`terraform import` imports one resource per invocation. It writes to the state immediately, without a plan to review, and it cannot read HCP Terraform workspace variables. Use it only where import blocks are not available.
 
 ```bash
-# terraformer - generate TF from existing infrastructure
-terraformer import aws --resources=vpc,subnet,security_group
+# The resource block must already exist in the configuration
+terraform import aws_instance.web i-1234567890abcdef0
+terraform import module.vpc.aws_vpc.this vpc-abc123
 
-# former2 - AWS CloudFormation/Terraform generator
-# Use web interface to select resources
+# Quote addresses that contain brackets
+terraform import 'aws_instance.web["web-1"]' i-0aaaaaaaaaaaaaaa1
+
+# Verify
+terraform state show aws_instance.web
+terraform plan
 ```
 
 ### Handling Import Errors
 
-```bash
-# Resource not found
+```text
 Error: Cannot import non-existent remote object
-# Verify the resource ID is correct
-
-# Resource already managed
-Error: Resource already managed by Terraform
-# Check state: terraform state list | grep resource_name
-
-# Wrong resource type
-Error: resource address does not match
-# Ensure resource type matches (aws_instance vs aws_spot_instance_request)
 ```
+
+The ID does not match an existing object. Check the ID format in the provider documentation, and the account and region of the provider configuration.
+
+```text
+Error: Resource already managed by Terraform
+```
+
+The address is already in state (OpenTofu: `Resource already managed by OpenTofu`). Check with `terraform state list`.
 
 ### Post-Import Checklist
 
-```markdown
-- [ ] Import successful (terraform import)
-- [ ] Configuration matches actual resource (terraform plan shows no changes)
-- [ ] Sensitive values moved to variables
+- [ ] `terraform plan` shows no changes
+- [ ] Generated configuration is refactored (no hardcoded IDs where references exist)
+- [ ] Sensitive values are not hardcoded in the configuration
 - [ ] Tags and naming conventions applied
-- [ ] Documentation updated
+- [ ] `import` blocks removed
 - [ ] Team notified of newly managed resources
-```
 
 ### Preventing Accidental Destruction
 
 ```hcl
 # Protect imported resources during transition
 resource "aws_instance" "web" {
-  # ... configuration ...
-  
+  ami           = "ami-12345678"
+  instance_type = "t3.micro"
+  # ...
+
   lifecycle {
-    prevent_destroy = true  # Remove after confirming import is correct
+    prevent_destroy = true # Remove after confirming import is correct
   }
 }
 ```
 
 ## References
 
-- [Terraform Import](https://developer.hashicorp.com/terraform/cli/import)
-- [Import Block](https://developer.hashicorp.com/terraform/language/import)
+- [Import Existing Resources](https://developer.hashicorp.com/terraform/language/import)
 - [Generating Configuration](https://developer.hashicorp.com/terraform/language/import/generating-configuration)
+- [terraform import Command](https://developer.hashicorp.com/terraform/cli/commands/import)
+- [terraform query Command](https://developer.hashicorp.com/terraform/cli/commands/query)

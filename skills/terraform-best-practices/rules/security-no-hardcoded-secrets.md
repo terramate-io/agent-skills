@@ -7,16 +7,19 @@
 
 Hardcoded secrets in Terraform code get committed to version control, logged in CI outputs, and stored in state files. This creates serious security vulnerabilities.
 
+Moving a secret out of the code is only half of the fix. Any value assigned to an ordinary resource argument is written to the state and the plan file in clear text, also when it comes from a variable or a data source and also when it is marked `sensitive`. Prefer the options that keep the secret out of state.
+
 ## Incorrect
 
 ```hcl
 resource "aws_db_instance" "database" {
-  identifier     = "prod-database"
-  engine         = "postgres"
-  instance_class = "db.t3.micro"
-  
+  identifier        = "prod-database"
+  engine            = "postgres"
+  instance_class    = "db.t3.micro"
+  allocated_storage = 20
+
   # NEVER DO THIS
-  username = "admin"
+  username = "dbadmin"
   password = "SuperSecret123!"
 }
 
@@ -32,7 +35,90 @@ provider "aws" {
 
 ## Correct
 
-**Option 1: Environment Variables**
+**Option 1: Let the Service Manage the Secret (preferred)**
+
+RDS creates the password, stores it in Secrets Manager and can rotate it. Terraform never sees the value, so it is not in the state.
+
+```hcl
+resource "aws_db_instance" "database" {
+  identifier                  = "prod-database"
+  engine                      = "postgres"
+  instance_class              = "db.t3.micro"
+  allocated_storage           = 20
+  username                    = "dbadmin"
+  manage_master_user_password = true
+}
+
+output "db_secret_arn" {
+  description = "ARN of the Secrets Manager secret that holds the master password"
+  value       = aws_db_instance.database.master_user_secret[0].secret_arn
+}
+```
+
+**Option 2: Ephemeral Value and Write-Only Argument**
+
+Ephemeral resources and write-only arguments (`*_wo`) are never written to the state or the plan. Write-only arguments require Terraform 1.11 or later, OpenTofu 1.11 or later, and a provider version that offers the argument. Ephemeral resources require Terraform 1.10 or later, OpenTofu 1.11 or later.
+
+```hcl
+# Generate a password that exists only during the run
+ephemeral "random_password" "db" {
+  length = 32
+}
+
+resource "aws_secretsmanager_secret" "db_password" {
+  name = "prod/database/password"
+}
+
+resource "aws_secretsmanager_secret_version" "db_password" {
+  secret_id                = aws_secretsmanager_secret.db_password.id
+  secret_string_wo         = ephemeral.random_password.db.result
+  secret_string_wo_version = 1
+}
+
+# Read the stored password back without writing it to state
+ephemeral "aws_secretsmanager_secret_version" "db_password" {
+  secret_id = aws_secretsmanager_secret_version.db_password.secret_id
+}
+
+resource "aws_db_instance" "database" {
+  identifier          = "prod-database"
+  engine              = "postgres"
+  instance_class      = "db.t3.micro"
+  allocated_storage   = 20
+  username            = "dbadmin"
+  password_wo         = ephemeral.aws_secretsmanager_secret_version.db_password.secret_string
+  password_wo_version = aws_secretsmanager_secret_version.db_password.secret_string_wo_version
+}
+```
+
+Terraform cannot detect a change of a write-only value. Increase the `*_wo_version` argument to send a new value. Here, raising `secret_string_wo_version` generates and stores a new password and updates the database.
+
+**Option 3: Ephemeral Input Variable**
+
+For a secret that is supplied from outside, for example by the CI system through `TF_VAR_db_password`. Requires Terraform 1.11 or later, OpenTofu 1.11 or later.
+
+```hcl
+variable "db_password" {
+  type        = string
+  sensitive   = true
+  ephemeral   = true
+  description = "Database password - set via TF_VAR_db_password"
+}
+
+resource "aws_db_instance" "database" {
+  identifier          = "prod-database"
+  engine              = "postgres"
+  instance_class      = "db.t3.micro"
+  allocated_storage   = 20
+  username            = "dbadmin"
+  password_wo         = var.db_password
+  password_wo_version = 1
+}
+```
+
+**Fallback: Versions Without Write-Only Arguments**
+
+With older Terraform or OpenTofu versions, or a resource that has no write-only argument, keep the secret out of the code and accept that it is in the state.
 
 ```hcl
 variable "db_password" {
@@ -42,63 +128,29 @@ variable "db_password" {
 }
 
 resource "aws_db_instance" "database" {
-  identifier     = "prod-database"
-  engine         = "postgres"
-  instance_class = "db.t3.micro"
-  username       = "admin"
-  password       = var.db_password
+  identifier        = "prod-database"
+  engine            = "postgres"
+  instance_class    = "db.t3.micro"
+  allocated_storage = 20
+  username          = "dbadmin"
+  password          = var.db_password # stored in state in clear text
 }
 ```
 
-**Option 2: Secrets Manager**
-
-```hcl
-data "aws_secretsmanager_secret_version" "db_creds" {
-  secret_id = "prod/database/credentials"
-}
-
-locals {
-  db_creds = jsondecode(data.aws_secretsmanager_secret_version.db_creds.secret_string)
-}
-
-resource "aws_db_instance" "database" {
-  identifier     = "prod-database"
-  engine         = "postgres"
-  instance_class = "db.t3.micro"
-  username       = local.db_creds.username
-  password       = local.db_creds.password
-}
-```
-
-**Option 3: Random Password Generation**
-
-```hcl
-resource "random_password" "db_password" {
-  length  = 32
-  special = true
-}
-
-resource "aws_secretsmanager_secret_version" "db_password" {
-  secret_id     = aws_secretsmanager_secret.db_password.id
-  secret_string = random_password.db_password.result
-}
-
-resource "aws_db_instance" "database" {
-  identifier     = "prod-database"
-  engine         = "postgres"
-  instance_class = "db.t3.micro"
-  username       = "admin"
-  password       = random_password.db_password.result
-}
-```
+The same applies to a `random_password` resource and to the `aws_secretsmanager_secret_version` data source: their values are stored in the state. With this fallback the state itself is a secret, so the backend must encrypt it and restrict read access to it.
 
 ## Additional Context
 
-- Mark sensitive variables with `sensitive = true`
-- Use `.gitignore` to exclude `.tfvars` files with secrets
-- Consider using SOPS or sealed-secrets for encrypted values
+- `sensitive = true` redacts a value in CLI output. It does not keep the value out of the state or the plan file.
+- Treat saved plan files (`terraform plan -out`) like state: they contain the same values.
+- OpenTofu can encrypt state and plan files on the client with the `encryption` block. Terraform has no equivalent and relies on encryption by the backend.
+- Do not put secrets in `.tfvars` files, also not in ignored ones. Supply them through the environment or a secrets manager.
+- SOPS can keep encrypted values in the repository. A value decrypted through a data source is still written to the state. Use an ephemeral resource where the provider offers one.
 
 ## References
 
-- [Sensitive Variables](https://developer.hashicorp.com/terraform/language/values/variables#suppressing-values-in-cli-output)
-- [AWS Secrets Manager](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/secretsmanager_secret_version)
+- [Manage Sensitive Data](https://developer.hashicorp.com/terraform/language/manage-sensitive-data)
+- [Write-Only Arguments](https://developer.hashicorp.com/terraform/language/manage-sensitive-data/write-only)
+- [OpenTofu Ephemerality](https://opentofu.org/docs/language/ephemerality/)
+- [OpenTofu State and Plan Encryption](https://opentofu.org/docs/language/state/encryption/)
+- [aws_db_instance: manage_master_user_password](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/db_instance)

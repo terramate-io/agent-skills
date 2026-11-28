@@ -5,338 +5,247 @@
 
 ## Why It Matters
 
-Dynamic blocks generate repeated nested blocks based on variables, eliminating code duplication and enabling flexible configurations. They're essential for DRY (Don't Repeat Yourself) Terraform code.
+A `dynamic` block generates nested blocks from a collection. It is the way to let the caller of a reusable module decide how many nested blocks a resource gets. It also hides what the resource looks like, so the Terraform documentation limits its use: "Overuse of dynamic blocks can make configuration hard to read and maintain, so we recommend using them only when you need to hide details in order to build a clean user interface for a re-usable module. Always write nested blocks out literally where possible."
+
+Many repeatable nested blocks also exist as a standalone resource, for example `aws_vpc_security_group_ingress_rule` for security group rules. A standalone resource with `for_each` gives every element its own address in the plan and in state, and is the better choice where it exists.
 
 ## Incorrect
 
 ```hcl
-# Hardcoded ingress rules - not flexible
-resource "aws_security_group" "web" {
-  name = "web-sg"
-
-  ingress {
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  ingress {
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  ingress {
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = ["10.0.0.0/8"]
-  }
-
-  # Adding new rules requires changing the resource
-}
-```
-
-**Problems:**
-- Adding rules requires code changes
-- Can't vary rules by environment
-- Code duplication
-- Not reusable
-
-## Correct
-
-### Basic Dynamic Block
-
-```hcl
-variable "ingress_rules" {
-  type = list(object({
-    port        = number
-    protocol    = string
-    cidr_blocks = list(string)
-    description = string
-  }))
-  default = [
-    {
-      port        = 80
-      protocol    = "tcp"
-      cidr_blocks = ["0.0.0.0/0"]
-      description = "HTTP"
-    },
-    {
-      port        = 443
-      protocol    = "tcp"
-      cidr_blocks = ["0.0.0.0/0"]
-      description = "HTTPS"
-    }
+locals {
+  ingress_rules = [
+    { port = 80, cidr = "0.0.0.0/0" },
+    { port = 443, cidr = "0.0.0.0/0" },
   ]
 }
 
 resource "aws_security_group" "web" {
+  name   = "web-sg"
+  vpc_id = var.vpc_id
+
+  # A dynamic block over a fixed list: two rules hidden behind an indirection
+  dynamic "ingress" {
+    for_each = local.ingress_rules
+    content {
+      from_port   = ingress.value.port
+      to_port     = ingress.value.port
+      protocol    = "tcp"
+      cidr_blocks = [ingress.value.cidr]
+    }
+  }
+}
+```
+
+**Problems:**
+- The rules never vary, so the dynamic block adds indirection without adding flexibility
+- The AWS provider documentation says to avoid inline `ingress` and `egress` blocks and to use `aws_vpc_security_group_ingress_rule` and `aws_vpc_security_group_egress_rule` with one CIDR block per rule
+- Inline rules have no address of their own, so a change to one rule shows up as a change to the whole security group
+
+## Correct
+
+### Fixed Configuration: Write It Out
+
+```hcl
+resource "aws_security_group" "web" {
   name        = "web-sg"
   description = "Web server security group"
   vpc_id      = var.vpc_id
+}
 
-  dynamic "ingress" {
-    for_each = var.ingress_rules
-    content {
-      from_port   = ingress.value.port
-      to_port     = ingress.value.port
-      protocol    = ingress.value.protocol
-      cidr_blocks = ingress.value.cidr_blocks
-      description = ingress.value.description
-    }
-  }
+resource "aws_vpc_security_group_ingress_rule" "http" {
+  security_group_id = aws_security_group.web.id
+  description       = "HTTP"
+  cidr_ipv4         = "0.0.0.0/0"
+  from_port         = 80
+  to_port           = 80
+  ip_protocol       = "tcp"
+}
 
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
+resource "aws_vpc_security_group_ingress_rule" "https" {
+  security_group_id = aws_security_group.web.id
+  description       = "HTTPS"
+  cidr_ipv4         = "0.0.0.0/0"
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "all" {
+  security_group_id = aws_security_group.web.id
+  description       = "All outbound traffic"
+  cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "-1"
 }
 ```
 
-### Conditional Dynamic Blocks
-
-```hcl
-variable "enable_https" {
-  type    = bool
-  default = true
-}
-
-variable "allowed_ssh_cidrs" {
-  type    = list(string)
-  default = []  # Empty = no SSH access
-}
-
-resource "aws_security_group" "web" {
-  name   = "web-sg"
-  vpc_id = var.vpc_id
-
-  # Always allow HTTP
-  ingress {
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  # Conditionally allow HTTPS
-  dynamic "ingress" {
-    for_each = var.enable_https ? [1] : []
-    content {
-      from_port   = 443
-      to_port     = 443
-      protocol    = "tcp"
-      cidr_blocks = ["0.0.0.0/0"]
-    }
-  }
-
-  # Conditionally allow SSH (only if CIDRs provided)
-  dynamic "ingress" {
-    for_each = length(var.allowed_ssh_cidrs) > 0 ? [1] : []
-    content {
-      from_port   = 22
-      to_port     = 22
-      protocol    = "tcp"
-      cidr_blocks = var.allowed_ssh_cidrs
-    }
-  }
-}
-```
-
-### Dynamic Blocks with Maps
+### Variable Number of Rules: `for_each` on the Standalone Resource
 
 ```hcl
 variable "ingress_rules" {
+  description = "Ingress rules keyed by a stable name. One CIDR block per rule."
   type = map(object({
+    description = string
+    cidr_ipv4   = string
     port        = number
-    protocol    = string
-    cidr_blocks = list(string)
   }))
   default = {
     http = {
+      description = "HTTP"
+      cidr_ipv4   = "0.0.0.0/0"
       port        = 80
-      protocol    = "tcp"
-      cidr_blocks = ["0.0.0.0/0"]
     }
     https = {
+      description = "HTTPS"
+      cidr_ipv4   = "0.0.0.0/0"
       port        = 443
-      protocol    = "tcp"
-      cidr_blocks = ["0.0.0.0/0"]
     }
   }
 }
 
-resource "aws_security_group" "web" {
-  name   = "web-sg"
-  vpc_id = var.vpc_id
+resource "aws_vpc_security_group_ingress_rule" "web" {
+  for_each = var.ingress_rules
 
-  dynamic "ingress" {
-    for_each = var.ingress_rules
-    content {
-      from_port   = ingress.value.port
-      to_port     = ingress.value.port
-      protocol    = ingress.value.protocol
-      cidr_blocks = ingress.value.cidr_blocks
-      description = ingress.key  # Use map key as description
-    }
-  }
+  security_group_id = aws_security_group.web.id
+  description       = each.value.description
+  cidr_ipv4         = each.value.cidr_ipv4
+  from_port         = each.value.port
+  to_port           = each.value.port
+  ip_protocol       = "tcp"
 }
 ```
 
-### Nested Dynamic Blocks
+### Variable Number of Nested Blocks in a Reusable Module: `dynamic`
+
+Use a `dynamic` block when the nested block has no standalone resource and the caller of the module decides how many there are.
 
 ```hcl
-variable "load_balancer_config" {
-  type = object({
-    listeners = list(object({
-      port     = number
-      protocol = string
-      actions = list(object({
-        type             = string
-        target_group_arn = string
-      }))
-    }))
-  })
+variable "data_volumes" {
+  description = "Additional EBS volumes to attach to each instance."
+  type = list(object({
+    device_name = string
+    size_gb     = number
+  }))
+  default = []
 }
 
-resource "aws_lb_listener" "main" {
-  for_each = { for l in var.load_balancer_config.listeners : l.port => l }
+resource "aws_launch_template" "app" {
+  name_prefix   = "app-"
+  image_id      = var.ami_id
+  instance_type = var.instance_type
 
-  load_balancer_arn = aws_lb.main.arn
-  port              = each.value.port
-  protocol          = each.value.protocol
-
-  dynamic "default_action" {
-    for_each = each.value.actions
+  dynamic "block_device_mappings" {
+    for_each = var.data_volumes
     content {
-      type             = default_action.value.type
-      target_group_arn = default_action.value.target_group_arn
-    }
-  }
-}
-```
+      device_name = block_device_mappings.value.device_name
 
-### Dynamic Blocks for Settings
-
-```hcl
-variable "enable_encryption" {
-  type    = bool
-  default = true
-}
-
-variable "kms_key_id" {
-  type    = string
-  default = null
-}
-
-resource "aws_db_instance" "main" {
-  identifier     = "mydb"
-  engine         = "postgres"
-  instance_class = "db.t3.micro"
-
-  # Conditional encryption block
-  dynamic "restore_to_point_in_time" {
-    for_each = var.restore_from_snapshot != null ? [1] : []
-    content {
-      source_db_instance_identifier = var.restore_from_snapshot
-      restore_time                  = var.restore_time
-    }
-  }
-}
-
-resource "aws_s3_bucket_server_side_encryption_configuration" "main" {
-  bucket = aws_s3_bucket.main.id
-
-  dynamic "rule" {
-    for_each = var.enable_encryption ? [1] : []
-    content {
-      apply_server_side_encryption_by_default {
-        sse_algorithm     = var.kms_key_id != null ? "aws:kms" : "AES256"
-        kms_master_key_id = var.kms_key_id
+      ebs {
+        volume_size = block_device_mappings.value.size_gb
+        volume_type = "gp3"
+        encrypted   = true
       }
     }
   }
 }
 ```
 
-### ECS Container Definitions
+## Additional Context
+
+### Iterating Over a Map
+
+Inside `content`, the iterator object is named after the block type. It has a `key` (map key or list index) and a `value`. Set the `iterator` argument to use a different name, which helps when dynamic blocks are nested.
 
 ```hcl
-variable "containers" {
-  type = list(object({
-    name   = string
-    image  = string
-    cpu    = number
-    memory = number
-    ports  = list(number)
-    env    = map(string)
-  }))
+variable "tags" {
+  description = "Tags to set on the Auto Scaling group and its instances."
+  type        = map(string)
+  default     = {}
 }
 
-resource "aws_ecs_task_definition" "app" {
-  family                   = "app"
-  requires_compatibilities = ["FARGATE"]
-  network_mode             = "awsvpc"
-  cpu                      = 256
-  memory                   = 512
+resource "aws_autoscaling_group" "app" {
+  name_prefix         = "app-"
+  min_size            = 1
+  max_size            = 3
+  vpc_zone_identifier = var.subnet_ids
 
-  container_definitions = jsonencode([
-    for container in var.containers : {
-      name      = container.name
-      image     = container.image
-      cpu       = container.cpu
-      memory    = container.memory
-      essential = true
-      
-      portMappings = [
-        for port in container.ports : {
-          containerPort = port
-          protocol      = "tcp"
-        }
-      ]
-      
-      environment = [
-        for key, value in container.env : {
-          name  = key
-          value = value
-        }
-      ]
+  launch_template {
+    id      = aws_launch_template.app.id
+    version = "$Latest"
+  }
+
+  # The provider's default_tags do not apply to Auto Scaling group tag blocks
+  dynamic "tag" {
+    for_each = var.tags
+    content {
+      key                 = tag.key
+      value               = tag.value
+      propagate_at_launch = true
     }
-  ])
+  }
 }
 ```
 
-## When Not to Use Dynamic Blocks
+### Optional Single Block
+
+A nested block that appears zero or one time can be driven by a variable that defaults to `null`. The splat expression `var.x[*]` returns an empty list for `null` and a one-element list otherwise.
 
 ```hcl
-# If you only have 1-2 static blocks, just write them out
-# Dynamic blocks add complexity - use only when needed
+variable "point_in_time_restore" {
+  description = "Restore the instance from another instance at a point in time. Null creates an empty instance."
+  type = object({
+    source_db_instance_identifier = string
+    restore_time                  = string
+  })
+  default = null
+}
 
-resource "aws_security_group" "simple" {
-  name = "simple-sg"
+resource "aws_db_instance" "main" {
+  identifier     = "mydb"
+  instance_class = "db.t4g.micro"
+  # ...
 
-  # Just two rules? Write them explicitly
-  ingress {
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+  dynamic "restore_to_point_in_time" {
+    for_each = var.point_in_time_restore[*]
+    content {
+      source_db_instance_identifier = restore_to_point_in_time.value.source_db_instance_identifier
+      restore_time                  = restore_to_point_in_time.value.restore_time
+    }
   }
 }
 ```
+
+### Required Blocks Cannot Be Made Optional
+
+A `dynamic` block that produces zero blocks fails when the resource requires at least one. `aws_s3_bucket_server_side_encryption_configuration` requires a `rule` block, so an empty `for_each` ends in the error `At least 1 "rule" blocks are required`. Make the whole resource conditional instead.
+
+```hcl
+variable "kms_key_id" {
+  description = "KMS key for bucket encryption. Null keeps the S3 default (SSE-S3)."
+  type        = string
+  default     = null
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "main" {
+  count  = var.kms_key_id != null ? 1 : 0
+  bucket = aws_s3_bucket.main.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = var.kms_key_id
+    }
+  }
+}
+```
+
+### Limits
+
+- A `dynamic` block can only generate nested blocks that belong to the resource type, data source, provider or provisioner being configured. It cannot generate meta-argument blocks such as `lifecycle` and `provisioner`.
+- If most arguments and nested blocks of a resource are passed through from one input variable, the module adds no abstraction. Let the caller use the resource directly.
 
 ## References
 
 - [Dynamic Blocks](https://developer.hashicorp.com/terraform/language/expressions/dynamic-blocks)
 - [for_each Meta-Argument](https://developer.hashicorp.com/terraform/language/meta-arguments/for_each)
+- [Splat Expressions](https://developer.hashicorp.com/terraform/language/expressions/splat)
+- [aws_security_group](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/security_group)
+- [aws_vpc_security_group_ingress_rule](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/vpc_security_group_ingress_rule)

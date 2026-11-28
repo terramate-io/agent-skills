@@ -5,7 +5,7 @@
 
 ## Why It Matters
 
-Explicit type constraints catch errors early, provide documentation, and enable better IDE support. Using `any` or omitting types loses these benefits and makes modules harder to use correctly.
+Explicit type constraints make `terraform validate` and `terraform plan` reject wrong values at the variable, provide documentation, and enable better IDE support. Using `any` or omitting types loses these benefits and makes modules harder to use correctly.
 
 ## Incorrect
 
@@ -24,7 +24,7 @@ variable "port" {
 }
 ```
 
-**Problem:** Type errors only discovered at apply time, if at all.
+**Problem:** Without a type constraint, Terraform accepts any value for the variable. A wrong value fails later, in an expression or a provider argument far from the variable, or is converted silently.
 
 ## Correct
 
@@ -42,15 +42,15 @@ variable "environment" {
 
 variable "enable_monitoring" {
   type        = bool
-  default     = true
   description = "Enable CloudWatch monitoring"
+  default     = true
 }
 
 # Explicit collection types
 variable "tags" {
   type        = map(string)
-  default     = {}
   description = "Resource tags"
+  default     = {}
 }
 
 variable "subnet_ids" {
@@ -65,6 +65,8 @@ variable "availability_zones" {
 ```
 
 ## Complex Types with Objects
+
+The `optional()` modifier with a default value requires Terraform 1.3 or later and is available in all OpenTofu versions.
 
 ```hcl
 # Object with required fields
@@ -86,10 +88,12 @@ variable "scaling_config" {
     desired_capacity = optional(number, 2)
     cooldown         = optional(number, 300)
   })
-  default     = {}
   description = "Auto-scaling configuration"
+  default     = {}
 }
 ```
+
+Attributes the caller omits get the `optional()` default. With `default = {}` the caller can omit the whole variable and every attribute takes its default.
 
 ## Use Positive Variable Names
 
@@ -105,8 +109,8 @@ variable "disable_encryption" {
 # Correct - clear intent
 variable "encryption_enabled" {
   type        = bool
-  default     = true
   description = "Enable encryption at rest"
+  default     = true
 }
 
 # Incorrect
@@ -117,30 +121,32 @@ variable "no_public_ip" {
 # Correct
 variable "associate_public_ip" {
   type        = bool
-  default     = false
   description = "Associate a public IP address"
+  default     = false
 }
 ```
 
 ## Use `nullable = false` Where Appropriate
 
+`nullable` requires Terraform 1.1 or later and is available in all OpenTofu versions. The default is `nullable = true`: a caller can pass `null` explicitly, and the variable is then `null` even if it has a default. With `nullable = false`, an explicit `null` falls back to the default, and is an error if the variable has no default.
+
 ```hcl
 # Prevent null values for collections
 variable "subnet_cidrs" {
   type        = list(string)
+  description = "List of subnet CIDR blocks"
   default     = []
   nullable    = false
-  description = "List of subnet CIDR blocks"
 }
 
 variable "tags" {
   type        = map(string)
+  description = "Resource tags"
   default     = {}
   nullable    = false
-  description = "Resource tags"
 }
 
-# Ensure string has a value
+# Required string: passing null is an error
 variable "environment" {
   type        = string
   nullable    = false
@@ -169,4 +175,6 @@ variable "container_definitions" {
 ## References
 
 - [Type Constraints](https://developer.hashicorp.com/terraform/language/expressions/type-constraints)
-- [Variable Types](https://developer.hashicorp.com/terraform/language/values/variables#type-constraints)
+- [Optional Object Type Attributes](https://developer.hashicorp.com/terraform/language/expressions/type-constraints#optional-object-type-attributes)
+- [Variable Block: type](https://developer.hashicorp.com/terraform/language/block/variable#type)
+- [Variable Block: nullable](https://developer.hashicorp.com/terraform/language/block/variable#nullable)

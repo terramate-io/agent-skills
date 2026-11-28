@@ -5,7 +5,7 @@
 
 ## Why It Matters
 
-Don't reinvent the wheel. Community and shared modules are battle-tested, maintained, and save significant development time. Use existing modules for common patterns and focus your effort on business-specific infrastructure.
+Widely used community and shared modules already handle the common patterns and many edge cases, and other people maintain them. Use existing modules for common patterns and spend your effort on infrastructure that is specific to your organization.
 
 ## Incorrect
 
@@ -43,10 +43,10 @@ resource "aws_internet_gateway" "main" {
 ### Use Terraform Registry Modules
 
 ```hcl
-# Well-maintained VPC module with all best practices built in
+# Maintained community VPC module, pinned to an exact version
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
-  version = "5.1.2"
+  version = "6.9.0"
 
   name = "${var.project}-${var.environment}"
   cidr = var.vpc_cidr
@@ -73,21 +73,22 @@ module "vpc" {
 | AWS S3 | `terraform-aws-modules/s3-bucket/aws` |
 | GCP Network | `terraform-google-modules/network/google` |
 | GCP GKE | `terraform-google-modules/kubernetes-engine/google` |
-| Azure VNet | `Azure/vnet/azurerm` |
-| Azure AKS | `Azure/aks/azurerm` |
+| Azure VNet | `Azure/avm-res-network-virtualnetwork/azurerm` |
+| Azure AKS | `Azure/avm-res-containerservice-managedcluster/azurerm` |
 
 ### Evaluate Before Using
 
-Before adopting a community module:
+A community module runs with the permissions of your Terraform run. Before adopting one, check:
 
-```bash
-# Check module quality
-# 1. Stars/downloads on registry
-# 2. Recent updates (actively maintained?)
-# 3. Open issues count
-# 4. Documentation quality
-# 5. Test coverage
-```
+1. Maintenance: recent releases, and no deprecation notice in the README
+2. Usage: downloads on the registry, stars on the repository
+3. Open issues and how they are handled
+4. Documentation and examples
+5. Tests in the repository
+6. Provider requirements: the module must support the provider major version you use
+7. The source code of the version you pin
+
+Pin an exact version (see `module-versioning`) and review the changes before raising it.
 
 ### When to Write Your Own
 
@@ -101,33 +102,37 @@ Write custom modules when:
 # Custom module for organization-specific patterns
 module "company_standard_app" {
   source = "./modules/standard-app"
-  
+
   name        = "billing-service"
   environment = var.environment
-  
+
   # Company-specific defaults baked in
 }
 ```
 
 ### Private Module Registry
 
-For internal modules, use a private registry:
+For internal modules, use a private registry or a Git source:
 
 ```hcl
-# Terraform Cloud/Enterprise private registry
+# HCP Terraform / Terraform Enterprise private registry
 module "internal_vpc" {
   source  = "app.terraform.io/my-org/vpc/aws"
   version = "1.0.0"
 }
+```
 
-# Git source for private modules
+```hcl
+# Git source, pinned to a tag or, stricter, to a full commit SHA
 module "internal_vpc" {
   source = "git::https://github.com/my-org/terraform-modules.git//vpc?ref=v1.0.0"
 }
+```
 
-# S3 source
+```hcl
+# S3 source (no version selection: the object key is the version)
 module "internal_vpc" {
-  source = "s3::https://s3-us-east-1.amazonaws.com/my-modules/vpc.zip"
+  source = "s3::https://s3-us-east-1.amazonaws.com/my-modules/vpc-1.0.0.zip"
 }
 ```
 
@@ -139,7 +144,7 @@ Add organization defaults on top of community modules:
 # Thin wrapper module that enforces company standards
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
-  version = "5.1.2"
+  version = "6.9.0"
 
   name = var.name
   cidr = var.cidr

@@ -9,7 +9,7 @@ Not everyone should be able to modify all infrastructure. Access control ensures
 
 ## Incorrect
 
-```bash
+```text
 # Everyone has admin access to everything
 # Shared AWS credentials in wiki
 # No distinction between dev and prod access
@@ -42,14 +42,14 @@ Grant minimum permissions required for each role:
 provider "aws" {
   alias   = "dev"
   region  = "us-east-1"
-  profile = "company-dev"  # Limited permissions
+  profile = "company-dev" # Limited permissions
 }
 
 # prod account
 provider "aws" {
   alias   = "prod"
   region  = "us-east-1"
-  profile = "company-prod"  # Requires MFA, stricter controls
+  profile = "company-prod" # Requires MFA, stricter controls
 }
 ```
 
@@ -59,9 +59,9 @@ provider "aws" {
 # CI/CD assumes role with limited permissions
 provider "aws" {
   region = "us-east-1"
-  
+
   assume_role {
-    role_arn     = "arn:aws:iam::123456789:role/TerraformDeployRole"
+    role_arn     = "arn:aws:iam::123456789012:role/TerraformDeployRole"
     session_name = "terraform-ci"
   }
 }
@@ -73,7 +73,7 @@ provider "aws" {
 # Role for dev environment - broader permissions
 resource "aws_iam_role" "terraform_dev" {
   name = "terraform-dev-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -87,7 +87,7 @@ resource "aws_iam_role" "terraform_dev" {
 # Role for prod environment - restricted permissions
 resource "aws_iam_role" "terraform_prod" {
   name = "terraform-prod-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -95,7 +95,7 @@ resource "aws_iam_role" "terraform_prod" {
       Principal = { AWS = "arn:aws:iam::${var.prod_account_id}:root" }
       Action    = "sts:AssumeRole"
       Condition = {
-        Bool = { "aws:MultiFactorAuthPresent" = "true" }  # Require MFA
+        Bool = { "aws:MultiFactorAuthPresent" = "true" } # Require MFA
       }
     }]
   })
@@ -119,53 +119,54 @@ data "aws_iam_policy_document" "readonly" {
     actions = [
       "ec2:Describe*",
       "rds:Describe*",
-      "s3:Get*",
+      "s3:GetBucket*",
       "s3:List*"
-    ]
-    resources = ["*"]
-  }
-  
-  statement {
-    effect = "Deny"
-    actions = [
-      "ec2:*",
-      "rds:*",
-      "s3:Put*",
-      "s3:Delete*"
     ]
     resources = ["*"]
   }
 }
 ```
 
+IAM denies everything that is not allowed, so a read-only policy needs no `Deny` statement. An explicit `Deny` on `ec2:*` would override the `Allow` on `ec2:Describe*` and block the reads as well. The AWS managed policy `arn:aws:iam::aws:policy/ReadOnlyAccess` covers all services, but it also allows reading S3 objects, which includes Terraform state.
+
 ### Git Branch Protection
 
-```yaml
+```text
 # .github/CODEOWNERS
-# Require review from platform team for production changes
-*prod* @platform-team
+# Require review from the platform team for production changes
+*prod* @myorg/platform-team
 # Require review for shared modules
-**/modules/** @platform-team @senior-engineers
+**/modules/** @myorg/platform-team @myorg/senior-engineers
 ```
+
+Teams are written as `@org/team-name` and need write access to the repository. GitHub enforces these reviews only when the branch protection rule "Require review from Code Owners" is enabled.
 
 ### CI/CD Access Control
 
 ```yaml
-# GitHub Actions - different permissions per environment
+# Excerpt from a GitHub Actions workflow: each job is bound to an environment.
+# Protection rules (required reviewers, allowed branches) and the secrets and
+# variables of an environment are configured in the repository settings.
 jobs:
   deploy-dev:
-    if: github.ref == 'refs/heads/develop'
-    environment: dev  # No approval needed
-    
+    environment: dev # no protection rules
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "plan and apply dev" # ...
+
   deploy-prod:
-    if: github.ref == 'refs/heads/main'
-    environment: prod
-    # Requires manual approval in GitHub environment settings
+    needs: deploy-dev
+    environment: prod # required reviewers must approve before the job starts
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "plan and apply prod" # ...
 ```
+
+See `org-change-workflow` for a complete workflow.
 
 ### Multi-Account Strategy
 
-```
+```text
 Organization
 ├── Management Account (billing, organization policies)
 ├── Security Account (audit logs, security tools)
@@ -175,15 +176,16 @@ Organization
 └── Prod Account (production workloads)
 ```
 
-## Backend Options with Access Control
+## Additional Context
 
-Several remote backends support access control:
+### Backend Options with Access Control
+
+Restrict who can read and write state. State contains every attribute of every resource, including secrets.
 
 - **S3 + IAM** - AWS-native, use IAM policies
 - **GCS + IAM** - GCP-native, use IAM policies
 - **Azure Blob + RBAC** - Azure-native
-- **Terraform Cloud/Enterprise** - Built-in team permissions
-- **Terramate Cloud** - GitOps-native with stack-level permissions
+- **HCP Terraform / Terraform Enterprise** - Built-in team permissions per workspace
 
 ## References
 

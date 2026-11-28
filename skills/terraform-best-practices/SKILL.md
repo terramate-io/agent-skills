@@ -4,7 +4,7 @@ description: Terraform and Infrastructure as Code optimization guidelines from T
 license: MIT
 metadata:
   author: terramate
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Terraform Best Practices
@@ -41,7 +41,7 @@ Reference these guidelines when:
 ### 1. Organization & Workflow (CRITICAL) - 5 rules
 
 - `org-version-control` - All Terraform code in version control
-- `org-workspaces` - One workspace per environment per configuration
+- `org-workspaces` - One independent state per environment per configuration (not CLI workspaces)
 - `org-access-control` - Control who can change what infrastructure
 - `org-change-workflow` - Formal process for infrastructure changes
 - `org-audit-logging` - Track all infrastructure changes
@@ -49,8 +49,8 @@ Reference these guidelines when:
 ### 2. State Management (CRITICAL) - 3 rules
 
 - `state-remote-backend` - Always use remote state backends
-- `state-locking` - Enable state locking to prevent corruption
-- `state-import` - Import existing infrastructure into Terraform
+- `state-locking` - Enable state locking (`use_lockfile` on the S3 backend) to prevent corruption
+- `state-import` - Import existing infrastructure with `import` blocks
 
 ### 3. Security Best Practices (CRITICAL) - 3 rules
 
@@ -78,10 +78,10 @@ Reference these guidelines when:
 
 - `variable-types` - Use specific types, positive naming, nullable
 - `variable-validation` - Add validation rules for early error detection
-- `variable-sensitive` - Mark secrets as sensitive, no defaults
+- `variable-sensitive` - Mark secrets as sensitive, no defaults, keep them out of state with ephemeral values
 - `variable-descriptions` - Document all variables with descriptions
 - `output-descriptions` - Document all outputs with descriptions
-- `output-no-secrets` - Never output secrets directly
+- `output-no-secrets` - Never output secrets directly; `sensitive` values are still stored in state
 
 ### 7. Language Best Practices (MEDIUM) - 5 rules
 
@@ -89,7 +89,7 @@ Reference these guidelines when:
 - `language-locals` - Use locals to name complex expressions
 - `language-linting` - Run terraform fmt and tflint
 - `language-data-sources` - Use data sources instead of hardcoding
-- `language-dynamic-blocks` - Use dynamic blocks for DRY code
+- `language-dynamic-blocks` - Write nested blocks literally; use dynamic blocks only for module-exposed repetition
 
 ### 8. Provider Configuration (MEDIUM) - 1 rule
 
@@ -103,7 +103,7 @@ Reference these guidelines when:
 ### 10. Testing & Validation (LOW) - 2 rules
 
 - `test-strategies` - Testing pyramid (validate, lint, plan, integration)
-- `test-policy-as-code` - Implement policy checks (OPA, Checkov, tfsec)
+- `test-policy-as-code` - Implement policy checks (OPA/Conftest, Checkov, Trivy)
 
 ## How to Use
 
