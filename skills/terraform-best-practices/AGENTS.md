@@ -46,6 +46,8 @@ resource "aws_iam_role_policy" "app" {
 ## Correct
 
 ```hcl
+data "aws_partition" "current" {}
+
 data "aws_caller_identity" "current" {}
 
 data "aws_region" "current" {}
@@ -69,6 +71,7 @@ data "aws_subnets" "private" {
 }
 
 locals {
+  partition  = data.aws_partition.current.partition # aws, aws-cn or aws-us-gov
   account_id = data.aws_caller_identity.current.account_id
   region     = data.aws_region.current.region # AWS provider 6.0 or later; `name` is deprecated
 }
@@ -88,7 +91,7 @@ resource "aws_iam_role_policy" "app" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage"]
-      Resource = "arn:aws:sqs:${local.region}:${local.account_id}:orders"
+      Resource = "arn:${local.partition}:sqs:${local.region}:${local.account_id}:orders"
     }]
   })
 }
@@ -124,7 +127,7 @@ The alternative is to pin by exact name and set `include_deprecated = true`. Pub
 ```hcl
 data "aws_ami" "app" {
   owners             = ["123456789012"] # Account that publishes the AMI
-  include_deprecated = true # A pinned AMI must still be found after its deprecation date
+  include_deprecated = true             # A pinned AMI must still be found after its deprecation date
 
   filter {
     name   = "name"
@@ -140,13 +143,32 @@ data "aws_availability_zones" "available" {
   state = "available"
 }
 
+variable "private_subnets" {
+  type = map(object({
+    availability_zone = string
+    cidr_block        = string
+  }))
+  description = "Private subnets keyed by name, each with its availability zone and CIDR block"
+}
+
+# Each subnet names its zone and CIDR block. The data source checks the input.
 resource "aws_subnet" "private" {
-  count             = 3
+  for_each = var.private_subnets
+
   vpc_id            = aws_vpc.main.id
-  cidr_block        = cidrsubnet(var.vpc_cidr, 8, count.index)
-  availability_zone = data.aws_availability_zones.available.names[count.index]
+  availability_zone = each.value.availability_zone
+  cidr_block        = each.value.cidr_block
+
+  lifecycle {
+    precondition {
+      condition     = contains(data.aws_availability_zones.available.names, each.value.availability_zone)
+      error_message = "Availability zone ${each.value.availability_zone} is not available in this region."
+    }
+  }
 }
 ```
+
+Do not assign zones and CIDR blocks by position (`names[count.index]`, `cidrsubnet(..., count.index)`): the list of zones can change, and every later subnet is then replaced (see `resource-count-vs-foreach`).
 
 ### Reference Existing Resources
 
@@ -363,16 +385,18 @@ resource "aws_vpc_security_group_egress_rule" "all" {
 }
 ```
 
+Trivy reports the egress rule as AWS-0104 (CRITICAL, unrestricted egress). Restrict the destination, or list `AWS-0104` in `.trivyignore` with the reason (see `test-policy-as-code`).
+
 ### Variable Number of Rules: `for_each` on the Standalone Resource
 
 ```hcl
 variable "ingress_rules" {
-  description = "Ingress rules keyed by a stable name. One CIDR block per rule."
   type = map(object({
     description = string
     cidr_ipv4   = string
     port        = number
   }))
+  description = "Ingress rules keyed by a stable name. One CIDR block per rule."
   default = {
     http = {
       description = "HTTP"
@@ -401,22 +425,26 @@ resource "aws_vpc_security_group_ingress_rule" "web" {
 
 ### Variable Number of Nested Blocks in a Reusable Module: `dynamic`
 
-Use a `dynamic` block when the nested block has no standalone resource and the caller of the module decides how many there are.
+Use a `dynamic` block when the nested block has no standalone resource and the caller of the module decides how many there are. The `tag` blocks of `aws_autoscaling_group` are the second accepted case, also in a root module: iterate the map of common tags (see "Iterating Over a Map" below and `language-locals`).
 
 ```hcl
 variable "data_volumes" {
-  description = "Additional EBS volumes to attach to each instance."
   type = list(object({
     device_name = string
     size_gb     = number
   }))
-  default = []
+  description = "Additional EBS volumes to attach to each instance."
+  default     = []
 }
 
 resource "aws_launch_template" "app" {
   name_prefix   = "app-"
   image_id      = var.ami_id
   instance_type = var.instance_type
+
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
 
   dynamic "block_device_mappings" {
     for_each = var.data_volumes
@@ -441,8 +469,8 @@ Inside `content`, the iterator object is named after the block type. It has a `k
 
 ```hcl
 variable "tags" {
-  description = "Tags to set on the Auto Scaling group and its instances."
   type        = map(string)
+  description = "Tags to set on the Auto Scaling group and its instances."
   default     = {}
 }
 
@@ -454,7 +482,7 @@ resource "aws_autoscaling_group" "app" {
 
   launch_template {
     id      = aws_launch_template.app.id
-    version = "$Latest"
+    version = aws_launch_template.app.latest_version
   }
 
   # The provider's default_tags do not apply to Auto Scaling group tag blocks
@@ -469,18 +497,20 @@ resource "aws_autoscaling_group" "app" {
 }
 ```
 
+The TFLint rule `aws_resource_missing_tags` expands a `dynamic "tag"` block only if it knows the value of `for_each`. The `resource-tagging` rule describes when it reports such an Auto Scaling group.
+
 ### Optional Single Block
 
 A nested block that appears zero or one time can be driven by a variable that defaults to `null`. The splat expression `var.x[*]` returns an empty list for `null` and a one-element list otherwise.
 
 ```hcl
 variable "point_in_time_restore" {
-  description = "Restore the instance from another instance at a point in time. Null creates an empty instance."
   type = object({
     source_db_instance_identifier = string
     restore_time                  = string
   })
-  default = null
+  description = "Restore the instance from another instance at a point in time. Null creates an empty instance."
+  default     = null
 }
 
 resource "aws_db_instance" "main" {
@@ -504,8 +534,8 @@ A `dynamic` block that produces zero blocks fails when the resource requires at 
 
 ```hcl
 variable "kms_key_id" {
-  description = "KMS key for bucket encryption. Null keeps the S3 default (SSE-S3)."
   type        = string
+  description = "KMS key for bucket encryption. Null keeps the S3 default (SSE-S3)."
   default     = null
 }
 
@@ -570,7 +600,10 @@ terraform fmt -recursive
 terraform init -backend=false
 terraform validate
 tflint --init
-tflint --recursive --config "$(pwd)/.tflint.hcl"
+# Every directory: all rules except the tag rule, without entering remote modules
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+# The root module and the modules it calls: all rules, including the tag rule
+tflint --config "$(pwd)/.tflint.hcl"
 ```
 
 ## Additional Context
@@ -627,7 +660,8 @@ tflint {
 }
 
 config {
-  # Also inspect remote modules. Requires `terraform init` first.
+  # Also inspect remote modules. A directory that calls a remote module must be
+  # initialized (`terraform init`) before TFLint runs there with this setting.
   # The default "local" inspects only modules with a relative source path.
   call_module_type = "all"
 }
@@ -665,7 +699,15 @@ rule "terraform_documented_outputs" {
 rule "terraform_standard_module_structure" {
   enabled = true
 }
+
+# Require the standard tags (see `resource-tagging`)
+rule "aws_resource_missing_tags" {
+  enabled = true
+  tags    = ["Environment", "Project", "Owner", "CostCenter"]
+}
 ```
+
+This is the only `.tflint.hcl` of the repository. The `resource-tagging` and `test-strategies` rules refer to it.
 
 Commonly used rules:
 
@@ -680,11 +722,34 @@ Commonly used rules:
 | `terraform_documented_variables`, `terraform_documented_outputs` | `rule` block | Missing descriptions |
 | `terraform_standard_module_structure` | `rule` block | Variables outside `variables.tf`, outputs outside `outputs.tf` |
 | `aws_instance_invalid_type` | AWS plugin default | Instance types that do not exist |
+| `aws_resource_missing_tags` | `rule` block | Taggable AWS resources without one of the listed tags |
 
-`tflint --recursive` runs TFLint in every subdirectory and resolves the configuration file relative to each of them. A `.tflint.hcl` in the repository root is therefore ignored in subdirectories unless it is passed as an absolute path:
+### Two TFLint Passes
+
+Lint a repository that contains root modules and reusable modules in two passes. Both commands run from the repository root.
 
 ```bash
-tflint --recursive --config "$(pwd)/.tflint.hcl"
+# Pass 1: every directory on its own
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+
+# Pass 2: each root module together with the modules it calls
+terraform init -backend=false
+tflint --config "$(pwd)/.tflint.hcl"
+```
+
+Pass 1 uses `--recursive`, which runs TFLint in the current directory and in every subdirectory.
+
+- `--config "$(pwd)/.tflint.hcl"`: with `--recursive`, TFLint resolves the configuration file relative to each directory it visits. A `.tflint.hcl` in the repository root is ignored in subdirectories unless it is passed as an absolute path.
+- `--call-module-type=local` overrides `call_module_type = "all"` for this pass. With `"all"`, TFLint fails with `"vpc" module is not found. Did you run "terraform init"?` in every directory that calls a registry or Git module and is not initialized. Reusable modules under `modules/` are normally not initialized.
+- `--disable-rule=aws_resource_missing_tags`: a reusable module takes its tags from a variable with the default `{}`. Linted on its own, each of its taggable resources has no tags and the rule reports it.
+
+Pass 2 runs in a root module, where the provider `default_tags` and the values passed to the modules are known. With `call_module_type = "all"` it also inspects the resources of the called modules, including registry and Git modules, so the directory must be initialized first. The `resource-tagging` rule describes what the tag rule counts as present.
+
+For a root module in a subdirectory, run pass 2 with `--chdir`:
+
+```bash
+terraform -chdir=envs/dev init -backend=false
+tflint --chdir=envs/dev --config "$(pwd)/.tflint.hcl"
 ```
 
 ### Pre-commit Hook
@@ -700,7 +765,11 @@ repos:
       - id: terraform_tflint
         args:
           - --args=--config=__GIT_WORKING_DIR__/.tflint.hcl
+          - --args=--call-module-type=local
+          - --args=--disable-rule=aws_resource_missing_tags
 ```
+
+The `terraform_tflint` hook runs TFLint separately in every directory that contains a changed file, which is pass 1 for those directories. The tag rule (pass 2) runs in CI and in `make lint`.
 
 Install and run:
 
@@ -721,7 +790,9 @@ on:
     paths:
       - '**.tf'
       - '**.tfvars'
+      - '**.tftest.hcl'
       - '.tflint.hcl'
+      - '.github/workflows/terraform-lint.yml'
 
 jobs:
   lint:
@@ -753,16 +824,19 @@ jobs:
           # Avoids GitHub API rate limits when downloading plugins
           GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Run TFLint
-        run: tflint --recursive --config "$(pwd)/.tflint.hcl"
+      - name: TFLint, every directory
+        run: tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+
+      - name: TFLint, root module with tag rule
+        run: tflint --config "$(pwd)/.tflint.hcl"
 ```
 
-The `Terraform Init` and `Terraform Validate` steps cover the root module in the repository root. Repeat them for every other root module. For OpenTofu, replace `hashicorp/setup-terraform@v4` with `opentofu/setup-opentofu@v2` and `terraform` with `tofu`.
+The `Terraform Init`, `Terraform Validate` and `TFLint, root module with tag rule` steps cover the root module in the repository root. Repeat them for every other root module, with `-chdir=<dir>` for `terraform` and `--chdir=<dir>` for `tflint`. For OpenTofu, replace `hashicorp/setup-terraform@v4` with `opentofu/setup-opentofu@v2` and `terraform` with `tofu`.
 
 ### Makefile for Local Development
 
 ```makefile
-.PHONY: fmt fmt-check lint validate check
+.PHONY: fmt fmt-check init validate lint check
 
 fmt:
 	terraform fmt -recursive
@@ -770,13 +844,16 @@ fmt:
 fmt-check:
 	terraform fmt -check -recursive -diff
 
-lint:
-	tflint --init
-	tflint --recursive --config "$(CURDIR)/.tflint.hcl"
+init:
+	terraform init -backend=false -input=false
 
-validate:
-	terraform init -backend=false
+validate: init
 	terraform validate
+
+lint: init
+	tflint --init
+	tflint --recursive --config "$(CURDIR)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+	tflint --config "$(CURDIR)/.tflint.hcl"
 
 check: fmt-check validate lint
 	@echo "All checks passed"
@@ -902,8 +979,9 @@ resource "aws_security_group" "web" {
 }
 
 resource "aws_lb" "web" {
-  name    = "${local.name_prefix}-alb"
-  subnets = var.public_subnet_ids
+  name                       = "${local.name_prefix}-alb"
+  subnets                    = var.public_subnet_ids
+  drop_invalid_header_fields = true
 
   tags = merge(local.common_tags, {
     Name = "${local.name_prefix}-alb"
@@ -936,24 +1014,26 @@ resource "aws_instance" "web" {
 }
 ```
 
-`local.common_tags` is still needed where `default_tags` does not apply: `aws_autoscaling_group` (iterate the map with a `dynamic "tag"` block), and reusable modules that must not rely on the caller's provider configuration (`merge(local.common_tags, { ... })`).
+`local.common_tags` is still needed where `default_tags` does not apply: `aws_autoscaling_group` (iterate the map with a `dynamic "tag"` block, see `language-dynamic-blocks`), and reusable modules, which must not rely on the caller's provider configuration. Pass the map to the module (`tags = local.common_tags`); the module merges its own tags into it (`merge(var.tags, { ... })`). The TFLint tag check also needs the tags passed to modules (see `resource-tagging`).
 
 ### Name Complex Expressions
 
 ```hcl
+data "aws_partition" "current" {}
+
 data "aws_region" "current" {}
 
 data "aws_caller_identity" "current" {}
 
 locals {
   # Name a condition instead of repeating it
-  is_production = var.environment == "prod" || var.environment == "production"
+  debug_enabled = var.log_level == "DEBUG"
 
   # Calculate subnet CIDRs
   subnet_cidrs = [for i in range(var.subnet_count) : cidrsubnet(var.vpc_cidr, 8, i)]
 
   # Build an ARN pattern (`region` requires AWS provider 6.0 or later; `name` is deprecated)
-  log_group_arn = "arn:aws:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/${var.function_name}:*"
+  log_group_arn = "arn:${data.aws_partition.current.partition}:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/${var.function_name}:*"
 }
 
 resource "aws_lambda_function" "main" {
@@ -961,10 +1041,16 @@ resource "aws_lambda_function" "main" {
   role          = var.lambda_role_arn
   # ...
 
+  timeout = local.debug_enabled ? 60 : 30
+
   environment {
     variables = {
-      LOG_LEVEL = local.is_production ? "INFO" : "DEBUG"
+      LOG_LEVEL = var.log_level
     }
+  }
+
+  tracing_config {
+    mode = local.debug_enabled ? "Active" : "PassThrough"
   }
 }
 ```
@@ -972,17 +1058,20 @@ resource "aws_lambda_function" "main" {
 ### Centralize Computed Values
 
 ```hcl
+data "aws_partition" "current" {}
+
 data "aws_region" "current" {}
 
 data "aws_caller_identity" "current" {}
 
 locals {
+  partition  = data.aws_partition.current.partition
   account_id = data.aws_caller_identity.current.account_id
   region     = data.aws_region.current.region
 
   # Build resource ARNs
-  bucket_arn = "arn:aws:s3:::${var.bucket_name}"
-  table_arn  = "arn:aws:dynamodb:${local.region}:${local.account_id}:table/${var.table_name}"
+  bucket_arn = "arn:${local.partition}:s3:::${var.bucket_name}"
+  table_arn  = "arn:${local.partition}:dynamodb:${local.region}:${local.account_id}:table/${var.table_name}"
 }
 ```
 
@@ -995,6 +1084,7 @@ variable "users" {
     email = string
     role  = string
   }))
+  description = "Users to create, with their email address and role"
 }
 
 locals {
@@ -1014,13 +1104,15 @@ locals {
 
 ```hcl
 variable "enable_https" {
-  type    = bool
-  default = true
+  type        = bool
+  description = "Serve the application over HTTPS"
+  default     = true
 }
 
 variable "custom_domain" {
-  type    = string
-  default = null
+  type        = string
+  description = "Domain name of the application. Null uses <app_name>.example.com"
+  default     = null
 }
 
 locals {
@@ -1060,12 +1152,13 @@ locals {
 }
 
 locals {
-  # Feature flags
-  is_production     = var.environment == "prod"
-  enable_monitoring = local.is_production
-  enable_backups    = local.is_production
+  # Feature flags, derived from input variables and not from the environment name
+  enable_monitoring = var.alarm_topic_arn != null
+  enable_backups    = var.backup_retention_days > 0
 }
 ```
+
+Do not derive feature flags from the environment name (`var.environment == "prod"`). Differences between environments are variable values (see `org-workspaces`).
 
 Do not wrap a variable in a local without changing it (`vpc_cidr = var.vpc_cidr`). The extra name adds a level of indirection and no information.
 
@@ -1141,6 +1234,8 @@ resource "kubernetes_config_map_v1" "config" {
 ### Use jsonencode() for JSON
 
 ```hcl
+data "aws_partition" "current" {}
+
 resource "aws_iam_role_policy" "lambda" {
   name = "lambda-policy"
   role = aws_iam_role.lambda.id
@@ -1154,7 +1249,7 @@ resource "aws_iam_role_policy" "lambda" {
           "s3:GetObject",
           "s3:PutObject",
         ]
-        Resource = "arn:aws:s3:::${var.bucket_name}/*"
+        Resource = "arn:${data.aws_partition.current.partition}:s3:::${var.bucket_name}/*"
       }
     ]
   })
@@ -1164,6 +1259,8 @@ resource "aws_iam_role_policy" "lambda" {
 ### Use the IAM Policy Document Data Source
 
 ```hcl
+data "aws_partition" "current" {}
+
 data "aws_iam_policy_document" "lambda" {
   statement {
     effect = "Allow"
@@ -1171,7 +1268,7 @@ data "aws_iam_policy_document" "lambda" {
       "s3:GetObject",
       "s3:PutObject",
     ]
-    resources = ["arn:aws:s3:::${var.bucket_name}/*"]
+    resources = ["arn:${data.aws_partition.current.partition}:s3:::${var.bucket_name}/*"]
   }
 
   statement {
@@ -1330,18 +1427,18 @@ Each module should expose outputs that other modules can consume:
 ```hcl
 # Networking module exposes IDs for composition
 output "vpc_id" {
-  value       = aws_vpc.main.id
   description = "VPC ID for use by other modules"
+  value       = aws_vpc.main.id
 }
 
 output "public_subnet_ids" {
-  value       = [for s in aws_subnet.public : s.id]
   description = "Public subnet IDs"
+  value       = [for s in aws_subnet.public : s.id]
 }
 
 output "private_subnet_ids" {
-  value       = [for s in aws_subnet.private : s.id]
   description = "Private subnet IDs"
+  value       = [for s in aws_subnet.private : s.id]
 }
 ```
 
@@ -1359,7 +1456,7 @@ module "networking" {
 module "eks" {
   source = "./modules/eks"
 
-  cluster_name = "${var.project}-cluster"
+  cluster_name = "${var.project}-${var.environment}"
   vpc_id       = module.networking.vpc_id # Output → Input
   subnet_ids   = module.networking.private_subnet_ids
 }
@@ -1367,7 +1464,7 @@ module "eks" {
 module "database" {
   source = "./modules/rds"
 
-  identifier = "${var.project}-db"
+  identifier = "${var.project}-${var.environment}"
   vpc_id     = module.networking.vpc_id
   subnet_ids = module.networking.private_subnet_ids
 
@@ -1568,18 +1665,18 @@ Add a prefix when a module configures more than one kind of object, so that it i
 ```hcl
 # Name outputs after the object and the attribute
 output "vpc_id" {
-  value       = aws_vpc.main.id
   description = "ID of the VPC"
+  value       = aws_vpc.main.id
 }
 
 output "vpc_cidr_block" {
-  value       = aws_vpc.main.cidr_block
   description = "CIDR block of the VPC"
+  value       = aws_vpc.main.cidr_block
 }
 
 output "public_subnet_ids" {
-  value       = aws_subnet.public[*].id
   description = "List of public subnet IDs"
+  value       = [for subnet in aws_subnet.public : subnet.id]
 }
 ```
 
@@ -1593,15 +1690,15 @@ resource "aws_vpc" "main" {
 }
 
 resource "aws_subnet" "public" {
-  count      = length(var.public_subnets)
+  for_each   = toset(var.public_subnets)
   vpc_id     = aws_vpc.main.id
-  cidr_block = var.public_subnets[count.index]
+  cidr_block = each.value
 }
 
 resource "aws_subnet" "private" {
-  count      = length(var.private_subnets)
+  for_each   = toset(var.private_subnets)
   vpc_id     = aws_vpc.main.id
-  cidr_block = var.private_subnets[count.index]
+  cidr_block = each.value
 }
 ```
 
@@ -1705,7 +1802,7 @@ module "vpc" {
   public_subnets  = ["10.0.101.0/24", "10.0.102.0/24", "10.0.103.0/24"]
 
   enable_nat_gateway = true
-  single_nat_gateway = var.environment != "prod"
+  single_nat_gateway = var.single_nat_gateway # true in dev.tfvars, false in prod.tfvars
 
   tags = local.common_tags
 }
@@ -1853,7 +1950,7 @@ resource "aws_subnet" "public" {
   # ...
 }
 
-resource "aws_eks_cluster" "cluster" {
+resource "aws_eks_cluster" "main" {
   name = var.cluster_name
   # ...
 }
@@ -1885,34 +1982,38 @@ resource "aws_vpc" "main" {
   tags       = var.tags
 }
 
+# for_each over the CIDR blocks: removing one block removes only that subnet
 resource "aws_subnet" "public" {
-  count      = length(var.public_subnet_cidrs)
+  for_each   = toset(var.public_subnet_cidrs)
   vpc_id     = aws_vpc.main.id
-  cidr_block = var.public_subnet_cidrs[count.index]
+  cidr_block = each.value
 }
 
 resource "aws_subnet" "private" {
-  count      = length(var.private_subnet_cidrs)
+  for_each   = toset(var.private_subnet_cidrs)
   vpc_id     = aws_vpc.main.id
-  cidr_block = var.private_subnet_cidrs[count.index]
+  cidr_block = each.value
 }
 
 output "vpc_id" {
-  value = aws_vpc.main.id
+  description = "ID of the VPC"
+  value       = aws_vpc.main.id
 }
 
 output "public_subnet_ids" {
-  value = aws_subnet.public[*].id
+  description = "IDs of the public subnets"
+  value       = [for subnet in aws_subnet.public : subnet.id]
 }
 
 output "private_subnet_ids" {
-  value = aws_subnet.private[*].id
+  description = "IDs of the private subnets"
+  value       = [for subnet in aws_subnet.private : subnet.id]
 }
 ```
 
 ```hcl
 # modules/eks - does ONE thing: creates Kubernetes cluster
-resource "aws_eks_cluster" "cluster" {
+resource "aws_eks_cluster" "main" {
   name     = var.cluster_name
   role_arn = var.cluster_role_arn
 
@@ -1935,13 +2036,13 @@ module "networking" {
 module "iam" {
   source = "./modules/iam"
 
-  cluster_name = "prod-cluster"
+  cluster_name = "myapp-prod"
 }
 
 module "eks" {
   source = "./modules/eks"
 
-  cluster_name     = "prod-cluster"
+  cluster_name     = "myapp-prod"
   subnet_ids       = module.networking.private_subnet_ids
   cluster_role_arn = module.iam.eks_cluster_role_arn
 }
@@ -1949,7 +2050,7 @@ module "eks" {
 module "database" {
   source = "./modules/rds"
 
-  db_name    = "prod-db"
+  db_name    = "myapp-prod"
   vpc_id     = module.networking.vpc_id
   subnet_ids = module.networking.private_subnet_ids
 }
@@ -1962,6 +2063,10 @@ module "database" {
 3. **Composable** - Modules should work together via outputs/inputs
 4. **Testable** - Each module can be tested independently
 5. **Reusable** - Same module works across environments
+
+### Splitting an Existing Module
+
+Moving a resource from one module into another changes its address, and Terraform plans to destroy and recreate it. Add a `moved` block for every resource that moves, and check that the plan shows `has moved to` and `0 to destroy` (see `resource-count-vs-foreach`).
 
 ## Additional Context
 
@@ -2072,7 +2177,7 @@ Use Renovate or Dependabot to raise pinned versions through pull requests. To up
 terraform init
 ```
 
-Only a range constraint needs `terraform init -upgrade` to move to a newer matching version, and that command also upgrades providers within their constraints and changes the lock file.
+Only a range constraint needs `terraform init -upgrade` to move to a newer matching version, and that command also upgrades providers within their constraints and changes the lock file. `terraform get -update` moves modules only and leaves providers and the lock file alone.
 
 ## References
 
@@ -2155,6 +2260,8 @@ provider "aws" {
 ### Environment-Specific IAM Policies
 
 ```hcl
+data "aws_partition" "current" {}
+
 # Role for dev environment - broader permissions
 resource "aws_iam_role" "terraform_dev" {
   name = "terraform-dev-role"
@@ -2163,7 +2270,7 @@ resource "aws_iam_role" "terraform_dev" {
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { AWS = "arn:aws:iam::${var.dev_account_id}:root" }
+      Principal = { AWS = "arn:${data.aws_partition.current.partition}:iam::${var.dev_account_id}:root" }
       Action    = "sts:AssumeRole"
     }]
   })
@@ -2177,7 +2284,7 @@ resource "aws_iam_role" "terraform_prod" {
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { AWS = "arn:aws:iam::${var.prod_account_id}:root" }
+      Principal = { AWS = "arn:${data.aws_partition.current.partition}:iam::${var.prod_account_id}:root" }
       Action    = "sts:AssumeRole"
       Condition = {
         Bool = { "aws:MultiFactorAuthPresent" = "true" } # Require MFA
@@ -2246,6 +2353,8 @@ jobs:
     steps:
       - run: echo "plan and apply prod" # ...
 ```
+
+Required reviewers on a private repository need GitHub Enterprise. On GitHub Free, Pro and Team they are available only for public repositories, and without them the `deploy-prod` job starts without approval.
 
 See `org-change-workflow` for a complete workflow.
 
@@ -2414,6 +2523,7 @@ The CI run log and the cloud provider audit log are the audit record of an apply
 ```hcl
 # Send CloudTrail to CloudWatch Logs
 resource "aws_cloudtrail" "main" {
+  enable_log_file_validation = true
   # ...
   cloud_watch_logs_group_arn = "${aws_cloudwatch_log_group.cloudtrail.arn}:*"
   cloud_watch_logs_role_arn  = aws_iam_role.cloudtrail.arn
@@ -2479,7 +2589,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "audit_logs" {
 ### Query Audit Logs
 
 ```bash
-# AWS CloudTrail - find who modified security groups in the last 7 days
+# AWS CloudTrail - find who added security group ingress rules in the last 7 days
 # (GNU date; on macOS use: date -u -v-7d +%Y-%m-%dT%H:%M:%SZ)
 aws cloudtrail lookup-events \
   --lookup-attributes AttributeKey=EventName,AttributeValue=AuthorizeSecurityGroupIngress \
@@ -2487,12 +2597,16 @@ aws cloudtrail lookup-events \
   --query 'Events[].[EventTime,Username,EventName]' \
   --output table
 
-# Find EC2 changes made through Terraform or OpenTofu (by user agent)
+# Find EC2 changes of the last 7 days that were made through Terraform or OpenTofu
+# (write events only, selected by user agent)
 aws cloudtrail lookup-events \
   --lookup-attributes AttributeKey=EventSource,AttributeValue=ec2.amazonaws.com \
+  --start-time "$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)" \
   --output json \
-  | jq '.Events[] | select((.CloudTrailEvent | fromjson | .userAgent // "") | test("terraform-provider-aws"))'
+  | jq '.Events[] | select((.CloudTrailEvent | fromjson) as $e | $e.readOnly == false and (($e.userAgent // "") | test("terraform-provider-aws")))'
 ```
+
+The first command finds `AuthorizeSecurityGroupIngress` only. Rules are also changed by `RevokeSecurityGroupIngress`, `AuthorizeSecurityGroupEgress`, `RevokeSecurityGroupEgress` and `ModifySecurityGroupRules`: run the lookup once per event name. Without `--start-time`, `lookup-events` pages through all 90 days at two requests per second.
 
 `lookup-events` searches management events of the last 90 days in one Region. For older events, query the trail's S3 bucket with Athena or use CloudTrail Lake.
 
@@ -2599,15 +2713,32 @@ One workflow covers pull requests and merges. On a pull request it validates, sc
 # - .terraform.lock.hcl and prod.tfvars are committed.
 # - AWS_PLAN_ROLE_ARN and AWS_APPLY_ROLE_ARN are Actions variables that hold the
 #   ARNs of two IAM roles which trust GitHub's OIDC provider.
-# - The "production" environment has required reviewers.
+# - The "production" environment has required reviewers. On a private repository
+#   this needs GitHub Enterprise (see the notes below the workflow).
 name: Terraform
 
 on:
   pull_request:
-    paths: ['**.tf', '**.tfvars', '**.terraform.lock.hcl', '.github/workflows/terraform.yml']
+    paths:
+      - '**.tf'
+      - '**.tfvars'
+      - '**.tftpl'
+      - '**.tftest.hcl'
+      - '**.terraform.lock.hcl'
+      - 'policy/**'
+      - '.trivyignore'
+      - '.github/workflows/terraform.yml'
   push:
     branches: [main]
-    paths: ['**.tf', '**.tfvars', '**.terraform.lock.hcl', '.github/workflows/terraform.yml']
+    paths: # same list as for pull_request
+      - '**.tf'
+      - '**.tfvars'
+      - '**.tftpl'
+      - '**.tftest.hcl'
+      - '**.terraform.lock.hcl'
+      - 'policy/**'
+      - '.trivyignore'
+      - '.github/workflows/terraform.yml'
 
 permissions:
   contents: read
@@ -2651,6 +2782,7 @@ jobs:
           scan-type: config
           version: v0.76.2   # Trivy release that the action installs
           scan-ref: .
+          tf-vars: prod.tfvars
           severity: HIGH,CRITICAL
           exit-code: '1'
 
@@ -2744,12 +2876,14 @@ jobs:
 
 Notes on this workflow:
 
+- Required reviewers on a private repository need GitHub Enterprise. On GitHub Free, Pro and Team they are available only for public repositories. Without them the `apply` job starts as soon as `plan` has finished, without approval. On those plans, remove the `apply` job from this workflow and apply from a separate workflow that is started by hand (`on: workflow_dispatch`) and creates its own plan.
+- The `paths` filters list every file type that changes the plan or the checks: Terraform files, variable files, templates read with `templatefile()` (`*.tftpl`), test files, the lock file, the Conftest policies and `.trivyignore`. Add other files that the configuration reads with `file()`. A change to a file that no pattern matches gets no plan and no apply.
 - `permissions: id-token: write` is required for `role-to-assume`. Without it the OIDC token request fails.
 - `terraform_wrapper: false` makes `terraform show` write only the plan to `plan.txt`. The comment step reads that file; it does not depend on step outputs.
-- The plan role needs read access to the infrastructure and read/write access to the state lock. Its trust policy must accept two subjects, because the `plan` job runs for pull requests and for pushes to `main`: `repo:myorg/myrepo:pull_request` and `repo:myorg/myrepo:ref:refs/heads/main` (use `StringEquals` with a list of both). Only the apply role can change infrastructure, and its trust policy accepts only `repo:myorg/myrepo:environment:production`. See `security-credentials` for both trust policies.
+- The plan role needs read access to the infrastructure and read/write access to the state lock. Its trust policy must accept two subjects, because the `plan` job runs for pull requests and for pushes to `main`: `repo:myorg/myrepo:pull_request` and `repo:myorg/myrepo:ref:refs/heads/main` (use `StringEquals` with a list of both). Only the apply role can change infrastructure, and its trust policy accepts only `repo:myorg/myrepo:environment:production`. Repositories created, renamed or transferred after 2026-07-15 send `repo:myorg@<owner id>/myrepo@<repo id>:...` instead. See `security-credentials` for the format and both trust policies.
 - The reviewer of the `production` environment reads the plan in the log of the `plan` job of the same run. `apply` applies that exact file. If the state changed in between, Terraform rejects the plan as stale and the run must be repeated.
 - A saved plan contains resolved values in clear text, and everyone with read access to the repository can download workflow artifacts. Keep the retention short, and do not use this pattern in a public repository.
-- The plan artifact expires after one day. Approve within that time, or re-run the workflow to get a fresh plan. While a run waits for approval, later runs on `main` wait in the concurrency group.
+- The plan artifact expires after one day. Approve within that time, or re-run the workflow to get a fresh plan. While a run waits for approval, the newest later run on `main` waits in the concurrency group and older waiting runs are cancelled. Set `queue: max` in the `concurrency` block to keep up to 100 waiting runs.
 - Enable "Require branches to be up to date before merging" on `main` so that the plan reviewed in the pull request matches the plan produced after the merge. This setting needs required status checks. If the jobs of this workflow are required status checks, remove the `paths` filters, otherwise pull requests that change no Terraform file cannot be merged.
 - Pull requests from forks get a read-only token without OIDC: the `plan` job fails for them. Plan such changes from a branch in the repository.
 - For OpenTofu, replace the setup step with `opentofu/setup-opentofu@v2` (inputs `tofu_version` and `tofu_wrapper`) and call `tofu` instead of `terraform`.
@@ -2766,7 +2900,7 @@ Notes on this workflow:
 # - AWS_PLAN_ROLE_ARN and AWS_APPLY_ROLE_ARN are CI/CD variables that hold the
 #   ARNs of two IAM roles which trust the GitLab OIDC provider. AWS_REGION is
 #   set as a CI/CD variable too.
-# - "production" is a protected environment.
+# - "production" is a protected environment (GitLab Premium or Ultimate, see below).
 stages:
   - validate
   - plan
@@ -2805,7 +2939,7 @@ scan:
     name: aquasec/trivy:0.76.2
     entrypoint: [""]
   script:
-    - trivy config --severity HIGH,CRITICAL --exit-code 1 .
+    - trivy config --severity HIGH,CRITICAL --exit-code 1 --tf-vars prod.tfvars .
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
@@ -2846,6 +2980,67 @@ apply:
 
 Each job sets `AWS_ROLE_ARN` to its own role. The subject of the ID token is `project_path:mygroup/myproject:ref_type:branch:ref:<branch>`. The apply role's trust policy accepts only `project_path:mygroup/myproject:ref_type:branch:ref:main`. The plan role is read-only (plus read/write access to the state lock) and can accept any branch of the project. With one shared role, everyone who can push a branch could change `.gitlab-ci.yml` and apply with it: the protected environment protects the job, not the role.
 
+The IAM OIDC provider and the two trust policies. The condition keys are `gitlab.com:aud` and `gitlab.com:sub`; for a self-managed instance the prefix is the host name of the instance.
+
+```hcl
+resource "aws_iam_openid_connect_provider" "gitlab" {
+  url            = "https://gitlab.com"
+  client_id_list = ["https://gitlab.com"] # the aud of id_tokens in .gitlab-ci.yml
+}
+
+# Apply role: only pipelines on the main branch
+resource "aws_iam_role" "gitlab_apply" {
+  name = "GitLabApply"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        Federated = aws_iam_openid_connect_provider.gitlab.arn
+      }
+      Action = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "gitlab.com:aud" = "https://gitlab.com"
+          "gitlab.com:sub" = "project_path:mygroup/myproject:ref_type:branch:ref:main"
+        }
+      }
+    }]
+  })
+}
+
+# Plan role: any branch of the project, attach read-only permissions only
+resource "aws_iam_role" "gitlab_plan" {
+  name = "GitLabPlan"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        Federated = aws_iam_openid_connect_provider.gitlab.arn
+      }
+      Action = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "gitlab.com:aud" = "https://gitlab.com"
+        }
+        StringLike = {
+          "gitlab.com:sub" = "project_path:mygroup/myproject:ref_type:branch:ref:*"
+        }
+      }
+    }]
+  })
+}
+```
+
+On GitLab.com, AWS also supports the condition keys `gitlab.com:namespace_id` and `gitlab.com:project_id`. Add them to both policies: the numeric IDs do not change when the group or project is renamed.
+
+Protected environments need GitLab Premium or Ultimate. On GitLab Free, protect the default branch instead: only users who are allowed to merge or push to a protected branch can run the manual `apply` job on it.
+
+For OpenTofu, replace `terraform` with `tofu` in all jobs and use an image that contains the `tofu` binary. OpenTofu publishes no image for direct use since version 1.10: build one that copies `/usr/local/bin/tofu` from `ghcr.io/opentofu/opentofu:1.13.10-minimal`.
+
 ### Atlantis
 
 Atlantis plans when a pull request is opened or updated and applies when someone comments `atlantis apply`, before the merge.
@@ -2859,7 +3054,8 @@ projects:
     workflow: prod
     autoplan:
       enabled: true
-      when_modified: ["*.tf", "*.tfvars", ".terraform.lock.hcl"]
+      # Relative to dir. "*.tf*" also matches .tfvars, .tftpl and .tftest.hcl
+      when_modified: ["**/*.tf*", "**/.terraform.lock.hcl"]
     apply_requirements: [approved, mergeable]
 
 workflows:
@@ -2885,6 +3081,10 @@ repos:
 ```
 
 A custom `run` step that needs the plan must use the paths Atlantis provides, for example `terraform show -json $PLANFILE > $SHOWFILE`.
+
+`when_modified` uses `.dockerignore` syntax, and its paths are relative to the project directory. A pattern without `**/`, such as `*.tf`, matches only files directly in that directory and skips `modules/web-service/main.tf`.
+
+For OpenTofu, set `terraform_distribution: opentofu` in the project (Atlantis 0.33.0 or later), or start the server with `--default-tf-distribution=opentofu`.
 
 ## Additional Context
 
@@ -2919,7 +3119,7 @@ cost:
 
 ### Environment Promotion
 
-Apply the same commit to dev, then staging, then production. Each environment has its own state, its own tfvars file, and its own credentials. Dev and staging can apply without approval; production requires a reviewer. With several environments, run the `plan` and `apply` jobs once per environment (a job matrix or one workflow per environment) and make production depend on staging.
+Apply the same commit to dev, then staging, then production. Each environment has its own state, its own tfvars file, and its own credentials. Dev and staging can apply without approval; production requires a reviewer. Required reviewers (GitHub) and protected environments (GitLab) are not available on every plan, as described above. With several environments, run the `plan` and `apply` jobs once per environment (a job matrix or one workflow per environment) and make production depend on staging.
 
 ### Rollback
 
@@ -2988,10 +3188,11 @@ Version control provides a complete history of infrastructure changes, enables c
 
 ```bash
 # Every configuration in version control
-git init
+git init -b main
 git add .gitignore main.tf variables.tf outputs.tf versions.tf .terraform.lock.hcl
 git commit -m "Initial infrastructure configuration"
-git push origin main
+git remote add origin git@github.com:myorg/infrastructure.git
+git push -u origin main
 ```
 
 ### Repository Organization
@@ -3094,7 +3295,11 @@ secret*.tfvars
 # Credentials and keys
 .env
 .env.*
-credentials*
+!.env.example
+credentials
+!credentials/
+credentials.json
+credentials.ini
 *.pem
 *.key
 
@@ -3116,7 +3321,7 @@ git commit -m "Upgrade AWS provider to 6.74.0"
 
 ## References
 
-- [Version Control Best Practices](https://developer.hashicorp.com/terraform/cloud-docs/recommended-practices/part3.2)
+- [Part 3.2: Move from semi-automation to infrastructure as code](https://developer.hashicorp.com/terraform/cloud-docs/recommended-practices/part3.2)
 - [Git Workflow Strategies](https://www.atlassian.com/git/tutorials/comparing-workflows)
 
 
@@ -3385,7 +3590,9 @@ output "endpoint" {
 ## Correct
 
 ```hcl
-# Argument order from the Terraform style guide: description, value, sensitive
+# Argument order from the Terraform style guide: description, value, sensitive.
+# The guide also lists an output `type` first. OpenTofu 1.13 rejects that argument,
+# so leave it out of code that both tools read.
 output "vpc_id" {
   description = "The ID of the VPC"
   value       = aws_vpc.main.id
@@ -3393,7 +3600,7 @@ output "vpc_id" {
 
 output "subnet_ids" {
   description = "List of private subnet IDs"
-  value       = aws_subnet.private[*].id
+  value       = [for subnet in aws_subnet.private : subnet.id]
 }
 
 output "endpoint" {
@@ -3738,6 +3945,8 @@ terraform apply
 # No idea what happened or why
 ```
 
+**Problem:** The error message alone does not show which API call failed or what the provider sent, so the cause has to be guessed.
+
 ## Correct
 
 ```bash
@@ -3987,6 +4196,8 @@ terraform apply
 # Or using default for very large deployments (slow)
 terraform apply  # Takes forever with 500+ resources
 ```
+
+**Problem:** The default of 10 concurrent operations is too high for an API with strict rate limits and lower than necessary for a large configuration on an API that allows more.
 
 ## Correct
 
@@ -4285,7 +4496,7 @@ variable "subnet_cidrs" {
   default = ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]
 }
 
-resource "aws_subnet" "subnets" {
+resource "aws_subnet" "public" {
   count      = length(var.subnet_cidrs)
   vpc_id     = aws_vpc.main.id
   cidr_block = var.subnet_cidrs[count.index]
@@ -4297,15 +4508,16 @@ resource "aws_subnet" "subnets" {
 ```
 
 **Problem:** If you remove `"10.0.2.0/24"` from the middle:
-- `aws_subnet.subnets[1]` (was 10.0.2.0/24) gets the CIDR 10.0.3.0/24, which forces its replacement
-- `aws_subnet.subnets[2]` (was 10.0.3.0/24) is destroyed
+- `aws_subnet.public[1]` (was 10.0.2.0/24) gets the CIDR 10.0.3.0/24, which forces its replacement
+- `aws_subnet.public[2]` (was 10.0.3.0/24) is destroyed
 - Everything deployed in both subnets is disrupted, although only one subnet was removed
 
 ## Correct
 
 ```hcl
 variable "subnets" {
-  type = map(string)
+  type        = map(string)
+  description = "CIDR block of each public subnet, keyed by subnet name"
   default = {
     "public-a" = "10.0.1.0/24"
     "public-b" = "10.0.2.0/24"
@@ -4313,7 +4525,7 @@ variable "subnets" {
   }
 }
 
-resource "aws_subnet" "subnets" {
+resource "aws_subnet" "public" {
   for_each   = var.subnets
   vpc_id     = aws_vpc.main.id
   cidr_block = each.value
@@ -4326,7 +4538,7 @@ resource "aws_subnet" "subnets" {
 # Reference specific subnet
 output "public_a_id" {
   description = "ID of the public-a subnet"
-  value       = aws_subnet.subnets["public-a"].id
+  value       = aws_subnet.public["public-a"].id
 }
 ```
 
@@ -4341,6 +4553,7 @@ variable "subnets" {
     availability_zone = string
     cidr_block        = string
   }))
+  description = "Private subnets. The name is the for_each key and must be unique and stable"
   default = [
     { name = "private-a", availability_zone = "us-east-1a", cidr_block = "10.0.0.0/24" },
     { name = "private-b", availability_zone = "us-east-1b", cidr_block = "10.0.1.0/24" },
@@ -4365,8 +4578,9 @@ For a list of plain strings where the string is all the resource needs, use `tos
 
 ```hcl
 variable "user_names" {
-  type    = list(string)
-  default = ["alice", "bob", "carol"]
+  type        = list(string)
+  description = "Names of the IAM users to create"
+  default     = ["alice", "bob", "carol"]
 }
 
 resource "aws_iam_user" "this" {
@@ -4379,6 +4593,60 @@ resource "aws_iam_user" "this" {
 Do not compute a value from the position of a key, for example `cidrsubnet(..., index(var.availability_zones, each.value))`. The key is stable but the computed value still changes when an earlier item is removed, which forces replacement.
 
 `for_each` keys must be known at plan time, so do not derive them from resource attributes that are only known after apply. Sensitive values cannot be used as `for_each` keys.
+
+## Changing the Address of Existing Resources
+
+Converting `count` to `for_each`, renaming a resource and moving a resource into a module all change the resource address. For resources that already exist, Terraform then plans to destroy the object at the old address and to create one at the new address. For the conversion above the plan ends with `Plan: 3 to add, 0 to change, 3 to destroy`.
+
+A `moved` block records the change, and Terraform updates the address in the state instead. `moved` requires Terraform 1.1 or later and is available in all OpenTofu versions.
+
+```hcl
+# count to for_each: one block per instance
+moved {
+  from = aws_subnet.public[0]
+  to   = aws_subnet.public["public-a"]
+}
+
+moved {
+  from = aws_subnet.public[1]
+  to   = aws_subnet.public["public-b"]
+}
+
+moved {
+  from = aws_subnet.public[2]
+  to   = aws_subnet.public["public-c"]
+}
+
+# Rename
+moved {
+  from = aws_instance.server
+  to   = aws_instance.web
+}
+
+# Move into a module
+moved {
+  from = aws_security_group.web
+  to   = module.web_service.aws_security_group.main
+}
+```
+
+Review the plan before applying. It lists each object as `# aws_subnet.public[0] has moved to aws_subnet.public["public-a"]`, and the summary must show `0 to destroy`. Keep the `moved` blocks until every state that uses the configuration has been applied. In a shared module, keep them as long as callers can still upgrade from the old version.
+
+To stop managing an object without destroying it, replace its `resource` block with a `removed` block. `removed` requires Terraform 1.7 or later, OpenTofu 1.7 or later. The `lifecycle` block inside it requires OpenTofu 1.10 or later.
+
+```hcl
+removed {
+  from = aws_instance.legacy
+
+  lifecycle {
+    destroy = false
+  }
+}
+```
+
+Terraform plans this as `aws_instance.legacy will no longer be managed by Terraform, but will not be destroyed`. OpenTofu counts it in the summary as `1 to forget`. Always write `destroy = false`: without the `lifecycle` block, Terraform 1.17 plans to destroy the object, and OpenTofu 1.13 removes it from the state only and prints the warning `Missing lifecycle from the removed block`.
+
+`terraform state mv` and `terraform state rm` make the same changes directly in one state. Prefer the blocks: they are reviewed in the pull request, they show up in the plan, and the normal workflow applies them to every environment.
 
 ## When to Use Count
 
@@ -4414,6 +4682,9 @@ resource "aws_eip" "nat" {
 
 - [for_each](https://developer.hashicorp.com/terraform/language/meta-arguments/for_each)
 - [count](https://developer.hashicorp.com/terraform/language/meta-arguments/count)
+- [Refactor Modules: moved Blocks](https://developer.hashicorp.com/terraform/language/modules/develop/refactoring)
+- [removed Block](https://developer.hashicorp.com/terraform/language/block/removed)
+- [OpenTofu: Removing Resources](https://opentofu.org/docs/language/resources/syntax/#removing-resources)
 
 
 ---
@@ -4508,6 +4779,10 @@ resource "aws_launch_template" "web" {
   image_id      = data.aws_ami.web.id
   instance_type = "t3.micro"
 
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
+
   # No provisioners - image is already configured
 }
 
@@ -4590,12 +4865,20 @@ resource "aws_launch_template" "blue" {
   name_prefix = "blue-"
   image_id    = var.blue_ami_id
   # ...
+
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
 }
 
 resource "aws_launch_template" "green" {
   name_prefix = "green-"
   image_id    = var.green_ami_id
   # ...
+
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
 }
 
 resource "aws_lb_target_group" "blue" {
@@ -4652,7 +4935,8 @@ Some resources are inherently stateful:
 ```hcl
 # Databases - protect and modify in place, do not replace
 resource "aws_db_instance" "main" {
-  identifier = "mydb"
+  identifier        = "mydb"
+  storage_encrypted = true
   # ...
 
   # RDS stores and rotates the master password in Secrets Manager,
@@ -4722,9 +5006,10 @@ resource "aws_instance" "web" {
 
 ```hcl
 resource "aws_db_instance" "production" {
-  identifier     = "production-db"
-  engine         = "postgres"
-  instance_class = "db.r5.large"
+  identifier        = "production-db"
+  engine            = "postgres"
+  instance_class    = "db.r5.large"
+  storage_encrypted = true
   # ...
 
   deletion_protection = true # Enforced by AWS, also outside Terraform
@@ -4820,6 +5105,10 @@ resource "aws_launch_template" "web" {
   name_prefix = "web-lt-"
   # ...
 
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
+
   lifecycle {
     create_before_destroy = true
   }
@@ -4833,9 +5122,10 @@ resource "aws_launch_template" "web" {
 ```hcl
 # Prevent accidental deletion of production database
 resource "aws_db_instance" "production" {
-  identifier     = "production-db"
-  engine         = "postgres"
-  instance_class = "db.r5.large"
+  identifier        = "production-db"
+  engine            = "postgres"
+  instance_class    = "db.r5.large"
+  storage_encrypted = true
   # ...
 
   deletion_protection = true
@@ -4884,7 +5174,7 @@ OpenTofu titles the error `Resource instance cannot be destroyed` and suggests `
 
 ### Limits of prevent_destroy
 
-`prevent_destroy` only works while the resource block is in the configuration. If the whole `resource` block is removed, Terraform plans to destroy the object and reports no error. It also does not stop deletion outside Terraform, for example in the AWS console.
+`prevent_destroy` only works while the resource block is in the configuration. If the whole `resource` block is removed, Terraform plans to destroy the object and reports no error. To take an object out of the configuration without destroying it, use a `removed` block with `destroy = false`; to rename or move it, use a `moved` block (see `resource-count-vs-foreach`). It also does not stop deletion outside Terraform, for example in the AWS console.
 
 Combine it with protection that the provider enforces, such as `deletion_protection = true` on `aws_db_instance`, and review every plan for unexpected `destroy` actions.
 
@@ -4973,7 +5263,8 @@ Do not combine a placeholder `password` with `ignore_changes = [password]` to ha
 
 ```hcl
 resource "aws_db_instance" "main" {
-  identifier = "main"
+  identifier        = "main"
+  storage_encrypted = true
   # ...
 
   manage_master_user_password = true
@@ -5128,21 +5419,21 @@ resource "aws_instance" "web_server" {
   # ...
 
   tags = {
-    Name = "prod-web-server-001" # Cloud name: environment-purpose-number
+    Name = "myapp-prod-web-server-001" # Cloud name: project-environment-purpose-instance
   }
 }
 
 resource "aws_s3_bucket" "application_data" {
-  bucket = "acme-prod-application-data-us-east-1" # org-env-purpose-region
+  bucket = "myapp-prod-application-data-us-east-1" # project-environment-purpose-region
 }
 
 resource "aws_lambda_function" "order_processor" {
-  function_name = "prod-order-processor"
+  function_name = "myapp-prod-order-processor"
   # ...
 }
 
 resource "aws_security_group" "web_server" {
-  name        = "prod-web-server"
+  name        = "myapp-prod-web-server"
   description = "Security group for production web servers"
 }
 ```
@@ -5152,16 +5443,18 @@ Do not repeat the resource type in the Terraform name (`web_server`, not `web_se
 ## Recommended Naming Pattern
 
 ```text
-{org}-{environment}-{purpose}-{region}-{instance}
+{project}-{environment}-{purpose}-{region}-{instance}
 ```
 
 | Component | Examples | Required |
 |-----------|----------|----------|
-| org | acme, myco | Optional |
+| project | myapp, billing | Yes |
 | environment | prod, staging, dev | Yes |
 | purpose | web, api, db, cache | Yes |
 | region | use1, usw2, euw1 | Situational |
 | instance | 001, blue, primary | Situational |
+
+The other rules of this skill use the same prefix, `"${var.project}-${var.environment}"`. For names that must be globally unique, such as S3 bucket names, put an organization prefix in front (`acme-myapp-prod-logs-us-east-1`).
 
 ## Terraform Resource Names
 
@@ -5199,7 +5492,7 @@ Avoid these names:
 
 ```hcl
 locals {
-  name_prefix = "${var.org}-${var.environment}"
+  name_prefix = "${var.project}-${var.environment}"
 
   common_tags = {
     Environment = var.environment
@@ -5254,7 +5547,7 @@ resource "aws_s3_bucket" "data" {
   bucket = "my-data-bucket"
 
   tags = {
-    Name = "data"  # Minimal, inconsistent tagging
+    Name = "data" # Minimal, inconsistent tagging
   }
 }
 ```
@@ -5314,7 +5607,7 @@ resource "aws_s3_bucket" "data" {
 
 ### Use Default Tags (AWS Provider 3.38+)
 
-`default_tags` applies the standard tags to every resource of the provider that supports `tags`, so resources only declare their own additional tags. Prefer it over `merge()` on every resource. The exception is `aws_autoscaling_group`, which does not receive default tags and needs its own `tag` blocks.
+`default_tags` applies the standard tags to every resource of the provider that supports `tags`, so resources only declare their own additional tags. Prefer it over `merge()` on every resource. The exception is `aws_autoscaling_group`, which does not receive default tags and needs its own `tag` blocks (see `language-dynamic-blocks`).
 
 ```hcl
 provider "aws" {
@@ -5434,35 +5727,45 @@ resource "aws_config_config_rule" "required_tags" {
 
 ### Validate Tags in CI
 
-Use the `aws_resource_missing_tags` rule of the TFLint AWS ruleset. It reports every taggable AWS resource that lacks one of the listed tags. Tags set through the provider `default_tags` block count as present.
+Use the `aws_resource_missing_tags` rule of the TFLint AWS ruleset. It reports every taggable AWS resource that lacks one of the listed tags. The rule block is part of the `.tflint.hcl` in `language-linting`:
 
 ```hcl
-# .tflint.hcl
-plugin "aws" {
-  enabled = true
-  version = "0.50.0"
-  source  = "github.com/terraform-linters/tflint-ruleset-aws"
-}
-
 rule "aws_resource_missing_tags" {
   enabled = true
   tags    = ["Environment", "Project", "Owner", "CostCenter"]
 }
 ```
 
-```yaml
-# Steps of the lint job in .github/workflows/terraform-lint.yml (see `language-linting`)
-- uses: terraform-linters/setup-tflint@v6
-  with:
-    tflint_version: v0.66.0
+Run the rule in each root module, after `terraform init`, and disable it in the recursive pass over all directories. A reusable module linted on its own has an empty `tags` variable, so the rule reports each of its resources. The commands, the CI workflow, the Makefile and the pre-commit hook arguments are in `language-linting` ("Two TFLint Passes").
 
-- name: Check Required Tags
-  run: |
-    tflint --init
-    tflint --recursive --config "$(pwd)/.tflint.hcl"
+```bash
+# Every directory, without the tag rule
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+
+# Root module with the tag rule
+terraform init -backend=false
+tflint --config "$(pwd)/.tflint.hcl"
 ```
 
-With `--recursive`, TFLint reads `.tflint.hcl` from each directory it visits. Pass the root configuration with an absolute `--config` path, otherwise the rule is not loaded in subdirectories and the step passes without checking tags.
+What the rule counts as present (TFLint 0.66.0, AWS ruleset 0.50.0):
+
+- **Resources of the root module:** the `tags` argument and the provider `default_tags`.
+- **Resources of called modules** (inspected with `call_module_type = "all"`): only the `tags` argument, evaluated with the values of the module call. The provider `default_tags` are not counted. Pass the common tags to every module (`tags = local.common_tags`), otherwise the rule reports the module's resources.
+- **`aws_autoscaling_group`:** only its `tag` blocks. TFLint expands a `dynamic "tag"` block when it knows the value of `for_each`, for example a local map with literal keys, or a module variable that the root module sets from such a map. If the value depends on a variable that has no default, TFLint cannot expand the block and reports the Auto Scaling group although the tags are set at plan time.
+
+For the last case, pass the variable values with `--var-file`, or exclude the resource type from the rule and review its tags by hand:
+
+```bash
+tflint --config "$(pwd)/.tflint.hcl" --var-file=prod.tfvars
+```
+
+```hcl
+rule "aws_resource_missing_tags" {
+  enabled = true
+  tags    = ["Environment", "Project", "Owner", "CostCenter"]
+  exclude = ["aws_autoscaling_group"]
+}
+```
 
 ## References
 
@@ -5534,7 +5837,7 @@ concurrency: production
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment: production # part of the OIDC subject, can require reviewers
+    environment: production # part of the OIDC subject; can require reviewers (private repositories: GitHub Enterprise only)
     steps:
       - uses: actions/checkout@v7
 
@@ -5548,7 +5851,7 @@ jobs:
           aws-region: us-east-1
 
       - run: terraform init -input=false
-      - run: terraform plan -input=false -out=tfplan
+      - run: terraform plan -input=false -var-file=prod.tfvars -out=tfplan
       - run: terraform apply -input=false tfplan
 ```
 
@@ -5575,6 +5878,7 @@ resource "aws_iam_role" "github_actions_deploy" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          # Name-only format. See below for repositories created after 2026-07-15
           "token.actions.githubusercontent.com:sub" = "repo:myorg/myrepo:environment:production"
         }
       }
@@ -5598,6 +5902,7 @@ resource "aws_iam_role" "github_actions_plan" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          # Name-only format. See below for repositories created after 2026-07-15
           "token.actions.githubusercontent.com:sub" = [
             "repo:myorg/myrepo:pull_request",
             "repo:myorg/myrepo:ref:refs/heads/main",
@@ -5694,6 +5999,7 @@ provider "aws" {
   region = "us-east-1"
 
   assume_role {
+    # Literal partition: a data source of this provider cannot configure the provider itself
     role_arn     = "arn:aws:iam::${var.prod_account_id}:role/TerraformRole"
     session_name = "terraform-prod"
     external_id  = var.external_id
@@ -5748,7 +6054,11 @@ secret*.tfvars
 # Credentials and keys
 .env
 .env.*
-credentials*
+!.env.example
+credentials
+!credentials/
+credentials.json
+credentials.ini
 *.pem
 *.key
 
@@ -5786,7 +6096,7 @@ Overly permissive IAM policies increase blast radius when credentials are compro
 ## Incorrect
 
 ```hcl
-resource "aws_iam_role_policy" "lambda_policy" {
+resource "aws_iam_role_policy" "lambda" {
   name = "lambda-policy"
   role = aws_iam_role.lambda.id
 
@@ -5814,7 +6124,7 @@ resource "aws_cloudwatch_log_group" "lambda" {
   retention_in_days = 30
 }
 
-resource "aws_iam_role_policy" "lambda_policy" {
+resource "aws_iam_role_policy" "lambda" {
   name = "lambda-policy"
   role = aws_iam_role.lambda.id
 
@@ -5919,7 +6229,7 @@ Moving a secret out of the code is only half of the fix. Any value assigned to a
 
 ```hcl
 resource "aws_db_instance" "database" {
-  identifier        = "prod-database"
+  identifier        = "myapp-prod-database"
   engine            = "postgres"
   instance_class    = "db.t3.micro"
   allocated_storage = 20
@@ -5930,7 +6240,7 @@ resource "aws_db_instance" "database" {
 }
 
 provider "aws" {
-  region     = "us-east-1"
+  region = "us-east-1"
   # NEVER DO THIS
   access_key = "AKIAIOSFODNN7EXAMPLE"
   secret_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
@@ -5947,10 +6257,11 @@ RDS creates the password, stores it in Secrets Manager and can rotate it. Terraf
 
 ```hcl
 resource "aws_db_instance" "database" {
-  identifier                  = "prod-database"
+  identifier                  = "myapp-prod-database"
   engine                      = "postgres"
   instance_class              = "db.t3.micro"
   allocated_storage           = 20
+  storage_encrypted           = true
   username                    = "dbadmin"
   manage_master_user_password = true
 }
@@ -5987,10 +6298,11 @@ ephemeral "aws_secretsmanager_secret_version" "db_password" {
 }
 
 resource "aws_db_instance" "database" {
-  identifier          = "prod-database"
+  identifier          = "myapp-prod-database"
   engine              = "postgres"
   instance_class      = "db.t3.micro"
   allocated_storage   = 20
+  storage_encrypted   = true
   username            = "dbadmin"
   password_wo         = ephemeral.aws_secretsmanager_secret_version.db_password.secret_string
   password_wo_version = aws_secretsmanager_secret_version.db_password.secret_string_wo_version
@@ -6006,21 +6318,24 @@ For a secret that is supplied from outside, for example by the CI system through
 ```hcl
 variable "db_password" {
   type        = string
+  description = "Database password - set via TF_VAR_db_password"
   sensitive   = true
   ephemeral   = true
-  description = "Database password - set via TF_VAR_db_password"
 }
 
 resource "aws_db_instance" "database" {
-  identifier          = "prod-database"
+  identifier          = "myapp-prod-database"
   engine              = "postgres"
   instance_class      = "db.t3.micro"
   allocated_storage   = 20
+  storage_encrypted   = true
   username            = "dbadmin"
   password_wo         = var.db_password
   password_wo_version = 1
 }
 ```
+
+An ephemeral variable is not saved in a plan file. Set it for `terraform plan -out=tfplan` and again, with the same value, for `terraform apply tfplan`. Otherwise the apply fails with `No value for required variable`. In a pipeline that plans and applies in separate jobs, such as the workflows in `org-change-workflow`, pass the secret to both jobs.
 
 **Fallback: Versions Without Write-Only Arguments**
 
@@ -6029,15 +6344,16 @@ With older Terraform or OpenTofu versions, or a resource that has no write-only 
 ```hcl
 variable "db_password" {
   type        = string
-  sensitive   = true
   description = "Database password - set via TF_VAR_db_password"
+  sensitive   = true
 }
 
 resource "aws_db_instance" "database" {
-  identifier        = "prod-database"
+  identifier        = "myapp-prod-database"
   engine            = "postgres"
   instance_class    = "db.t3.micro"
   allocated_storage = 20
+  storage_encrypted = true
   username          = "dbadmin"
   password          = var.db_password # stored in state in clear text
 }
@@ -6231,6 +6547,10 @@ The address is already in state (OpenTofu: `Resource already managed by OpenTofu
 - [ ] `import` blocks removed or kept deliberately as a record
 - [ ] Team notified of newly managed resources
 
+### Renaming or Releasing Imported Resources
+
+Changing the address of an imported resource (a rename, `count` to `for_each`, a move into a module) plans a destroy and a create unless a `moved` block records the change. To hand a resource back to manual management without destroying it, use a `removed` block with `destroy = false`. Both are described in `resource-count-vs-foreach`.
+
 ### Preventing Accidental Destruction
 
 ```hcl
@@ -6358,7 +6678,7 @@ Local state files are a single point of failure and make collaboration impossibl
 ```hcl
 # No backend configuration - state stored locally
 terraform {
-  required_version = ">= 1.11"
+  required_version = "~> 1.11"
 }
 
 resource "aws_instance" "web" {
@@ -6373,7 +6693,7 @@ resource "aws_instance" "web" {
 
 ```hcl
 terraform {
-  required_version = ">= 1.11"
+  required_version = "~> 1.11"
 
   backend "s3" {
     bucket       = "my-terraform-state"
@@ -6451,15 +6771,17 @@ resource "aws_vpc_security_group_ingress_rule" "ssh" {
 }
 ```
 
+**Problem:** No automated check compares the change with the organization's rules, so the unencrypted database and the open SSH port pass review and are applied.
+
 ## Correct
 
 ```bash
 # Scan the configuration (no plan and no credentials needed)
-trivy config --exit-code 1 .
+trivy config --exit-code 1 --tf-vars prod.tfvars .
 checkov -d .
 
 # Check the plan against the organization's own policies before apply
-terraform plan -out=tfplan
+terraform plan -var-file=prod.tfvars -out=tfplan
 terraform show -json tfplan > tfplan.json
 conftest test tfplan.json -p policy/
 ```
@@ -6559,7 +6881,7 @@ tag_keys(after) := {key |
 
 ```bash
 # Generate the plan JSON
-terraform plan -out=tfplan
+terraform plan -var-file=prod.tfvars -out=tfplan
 terraform show -json tfplan > tfplan.json
 
 # Evaluate the policies; exits non-zero when a deny rule matches
@@ -6603,8 +6925,10 @@ checkov -d .
 
 ```bash
 # Fail on HIGH and CRITICAL findings
-trivy config --severity HIGH,CRITICAL --exit-code 1 .
+trivy config --severity HIGH,CRITICAL --exit-code 1 --tf-vars prod.tfvars .
 ```
+
+`--tf-vars` passes the variable file of the environment. Without it Trivy evaluates the configuration with unset variables and warns: `Variable values were not found in the environment or variable files. Evaluating may not work correctly.`
 
 Accepted findings are listed by ID in `.trivyignore`:
 
@@ -6637,6 +6961,7 @@ jobs:
           scan-type: config
           version: v0.76.2 # Trivy release that the action installs
           scan-ref: .
+          tf-vars: prod.tfvars
           severity: HIGH,CRITICAL
           exit-code: '1'
 
@@ -6670,7 +6995,7 @@ jobs:
       - name: Terraform Plan
         run: |
           terraform init -input=false
-          terraform plan -input=false -out=tfplan
+          terraform plan -input=false -var-file=prod.tfvars -out=tfplan
           terraform show -json tfplan > tfplan.json
 
       - name: Install Conftest
@@ -6755,22 +7080,26 @@ terraform apply -auto-approve
 # - Wrong configurations
 ```
 
+**Problem:** Nothing checks the change before `apply`, so every error is found in the running infrastructure.
+
 ## Correct
 
 ```bash
 # Layered checks, cheapest first
-terraform fmt -check -recursive                   # Formatting
+terraform fmt -check -recursive                    # Formatting
 terraform init -backend=false
-terraform validate                                # Syntax and references
-tflint --init                                     # Install the plugins named in .tflint.hcl
-tflint --recursive --config "$(pwd)/.tflint.hcl"  # Static analysis
-trivy config --exit-code 1 .                      # Misconfiguration scanning
-terraform test                                    # Native tests (Terraform 1.6 or later)
+terraform validate                                 # Syntax and references
+tflint --init                                      # Install the plugins named in .tflint.hcl
+# Static analysis in two passes (see `language-linting`)
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+tflint --config "$(pwd)/.tflint.hcl"
+trivy config --exit-code 1 --tf-vars prod.tfvars . # Misconfiguration scanning
+terraform test                                     # Native tests (Terraform 1.6 or later). Needs no credentials only if every test file uses mock_provider
 
-terraform init                                    # Needs backend access and credentials from here on
-terraform plan -out=tfplan                        # Plan review
+terraform init                                     # Needs backend access and credentials from here on
+terraform plan -var-file=prod.tfvars -out=tfplan   # Plan review
 terraform show -json tfplan > tfplan.json
-conftest test tfplan.json -p policy/              # Policy checks on the plan
+conftest test tfplan.json -p policy/               # Policy checks on the plan
 ```
 
 ## Additional Context
@@ -6806,40 +7135,24 @@ terraform validate
 
 ### Level 2: Static Analysis
 
-```hcl
-# .tflint.hcl
-plugin "terraform" {
-  enabled = true
-  preset  = "recommended"
-}
-
-plugin "aws" {
-  enabled = true
-  version = "0.50.0"
-  source  = "github.com/terraform-linters/tflint-ruleset-aws"
-}
-
-rule "terraform_naming_convention" {
-  enabled = true
-}
-
-rule "terraform_documented_variables" {
-  enabled = true
-}
-```
+Use the `.tflint.hcl` from `language-linting`. That rule also explains the two passes.
 
 ```bash
 tflint --init
 
-# With --recursive, a config file in the repository root must be passed as an absolute path
-tflint --recursive --config "$(pwd)/.tflint.hcl"
+# Pass 1: every directory. With --recursive, the config file in the repository root must be passed as an absolute path
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+
+# Pass 2: the initialized root module, including the tag rule
+tflint --config "$(pwd)/.tflint.hcl"
 ```
 
 Security scanners check the configuration against built-in rules:
 
 ```bash
-# Trivy: misconfiguration scanning (successor to tfsec)
-trivy config --exit-code 1 .
+# Trivy: misconfiguration scanning (successor to tfsec).
+# --tf-vars passes the variable file of the environment (see `test-policy-as-code`)
+trivy config --exit-code 1 --tf-vars prod.tfvars .
 
 # Checkov: security and compliance checks
 checkov -d .
@@ -6853,7 +7166,7 @@ Plan tests assert on what Terraform intends to do. They create no resources. A p
 
 ```bash
 # Create the plan and convert it to JSON
-terraform plan -out=tfplan
+terraform plan -var-file=prod.tfvars -out=tfplan
 terraform show -json tfplan > tfplan.json
 
 # Evaluate the policies in policy/
@@ -6888,17 +7201,19 @@ The `test-policy-as-code` rule has policies for tags and encryption.
 
 #### Native Tests with `terraform test`
 
-`terraform test` runs the `run` blocks of the `*.tftest.hcl` files in the module directory and in its `tests/` directory. It requires Terraform 1.6 or later. OpenTofu 1.6 or later provides the same command as `tofu test`.
+`terraform test` runs the `run` blocks of the `*.tftest.hcl` files in the module directory and in its `tests/` directory. It covers one module directory: tests in `modules/<name>/tests/` run only when the command is started in `modules/<name>`. It requires Terraform 1.6 or later. OpenTofu 1.6 or later provides the same command as `tofu test`.
 
 - A `run` block without a `command` argument executes `command = apply`. With a real provider it creates the resources, and Terraform destroys them at the end of the test file. These runs need credentials and cost what the resources cost.
-- `command = plan` only creates a plan. Nothing is created.
+- Terraform ignores `prevent_destroy` during this cleanup. OpenTofu does not: if a resource of the module has `prevent_destroy = true`, `tofu test` fails the cleanup, leaves all resources of that test file in place, writes their state to `errored_test.tfstate` and still exits 0. With OpenTofu, do not run apply tests with a real provider against a module that sets `prevent_destroy`, or fail the CI job when `errored_test.tfstate` exists after the run.
+- `command = plan` only creates a plan. Nothing is created. With a real provider the plan still needs credentials.
 - `mock_provider` replaces a provider with a mock that needs no credentials and creates nothing. `override_resource`, `override_data` and `override_module` replace single objects. Mocks and overrides require Terraform 1.7 or later, or OpenTofu 1.8 or later.
 - `expect_failures` lists objects (input variables, outputs, resources, data sources, check blocks) whose custom conditions are expected to fail. The run passes only if they do.
 
 ```hcl
 # tests/basic.tftest.hcl
 mock_provider "aws" {
-  # The mocked data source returns generated values, so set the ones the module indexes into
+  # The mocked data source returns generated values, so set the ones the module
+  # indexes into or passes to an argument that the provider validates
   mock_data "aws_availability_zones" {
     defaults = {
       names = ["us-east-1a", "us-east-1b", "us-east-1c"]
@@ -6953,6 +7268,42 @@ terraform test
 ```
 
 In a `command = plan` run, Terraform leaves the computed attributes of mocked resources unknown, and a condition that reads one fails with `Unknown condition value`. Assert on computed attributes in an apply run. OpenTofu generates the mocked values during plan.
+
+In Terraform 1.11 or later, `override_during = plan` makes the values of `mock_resource` defaults and of `override_resource`, `override_data` and `override_module` blocks available during plan. Set it in the `mock_provider` block or in the override block. OpenTofu rejects the argument with `Unsupported argument`.
+
+```hcl
+mock_provider "aws" {
+  override_during = plan # Terraform only
+
+  mock_resource "aws_s3_bucket" {
+    defaults = {
+      arn = "arn:aws:s3:::example-test-bucket"
+    }
+  }
+}
+```
+
+A mocked provider still runs the provider's argument validation. The generated values are random strings, and computed lists, sets and nested blocks are empty. A plan or apply against the mock then fails with errors such as `"assume_role_policy" contains an invalid JSON policy` or `"iam_instance_profile.0.arn" (zgyj5ybk) is an invalid ARN: arn: invalid prefix`. Set these values with `mock_data` or `mock_resource` defaults, or with `override_data` or `override_resource`:
+
+- the `json` attribute of every `aws_iam_policy_document` data source (a valid JSON policy)
+- every ARN or prefixed ID that is passed to another resource (`arn:aws:...`, `lt-...`)
+- every computed collection that the configuration indexes or checks in a postcondition, for example `master_user_secret` of `aws_db_instance`
+
+```hcl
+mock_provider "aws" {
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+
+  mock_resource "aws_iam_instance_profile" {
+    defaults = {
+      arn = "arn:aws:iam::123456789012:instance-profile/app"
+    }
+  }
+}
+```
 
 ### Level 4: Integration Tests
 
@@ -7031,11 +7382,13 @@ The test applies a fixture, a small root module that calls the module under test
 ```hcl
 # test/fixtures/vpc/main.tf
 variable "vpc_cidr" {
-  type = string
+  type        = string
+  description = "CIDR block of the test VPC"
 }
 
 variable "environment" {
-  type = string
+  type        = string
+  description = "Environment name used in resource names and tags"
 }
 
 module "vpc" {
@@ -7046,11 +7399,13 @@ module "vpc" {
 }
 
 output "vpc_id" {
-  value = module.vpc.vpc_id
+  description = "ID of the VPC created by the module under test"
+  value       = module.vpc.vpc_id
 }
 
 output "subnet_ids" {
-  value = module.vpc.subnet_ids
+  description = "IDs of the subnets created by the module under test"
+  value       = module.vpc.subnet_ids
 }
 ```
 
@@ -7130,13 +7485,23 @@ jobs:
       - name: TFLint
         run: |
           tflint --init
-          tflint --recursive --config "$(pwd)/.tflint.hcl"
+          tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+          tflint --config "$(pwd)/.tflint.hcl"
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      # Runs without credentials only if every test file uses command = plan or mock_provider
+      # Runs without credentials only if every test file uses mock_provider.
+      # command = plan with the real provider still needs credentials.
+      # terraform test covers one module directory: repeat it for every module that has tests.
       - name: Native Tests
-        run: terraform test
+        run: |
+          terraform test
+          for dir in modules/*/; do
+            if [ -d "${dir}tests" ]; then
+              terraform -chdir="$dir" init -backend=false -input=false
+              terraform -chdir="$dir" test
+            fi
+          done
 
   security:
     runs-on: ubuntu-latest
@@ -7149,6 +7514,7 @@ jobs:
           scan-type: config
           version: v0.76.2 # Trivy release that the action installs
           scan-ref: .
+          tf-vars: prod.tfvars
           exit-code: '1'
 
       - name: Checkov
@@ -7181,7 +7547,7 @@ jobs:
       - name: Plan
         run: |
           terraform init -input=false
-          terraform plan -input=false -out=tfplan
+          terraform plan -input=false -var-file=prod.tfvars -out=tfplan
           terraform show -json tfplan > tfplan.json
 
       - name: Install Conftest
@@ -7578,6 +7944,7 @@ resource "aws_db_instance" "main" {
   engine            = "postgres"
   instance_class    = "db.t4g.micro"
   allocated_storage = 20
+  storage_encrypted = true
   username          = "app"
   # ...
 
@@ -7589,6 +7956,8 @@ resource "aws_db_instance" "main" {
 An ephemeral variable can only be referenced where its value is not persisted: write-only arguments, `provider` blocks, `ephemeral` resource blocks, provisioner and connection blocks, and other ephemeral variables, locals, and outputs. Assigning it to an ordinary resource argument fails with "Invalid use of ephemeral value" (OpenTofu: "Ephemeral value used in non-ephemeral context").
 
 Because the write-only value is not stored, Terraform cannot detect that it changed. The provider sends the value again only when the matching `_wo_version` argument changes.
+
+An ephemeral variable is not saved in a plan file. Set it for `terraform plan -out=tfplan` and again, with the same value, for `terraform apply tfplan`. Otherwise the apply fails with `No value for required variable`. In a pipeline that plans and applies in separate jobs, such as the workflows in `org-change-workflow`, pass the secret to both jobs.
 
 When the database only needs a password that nobody has to supply, let RDS create and rotate it with `manage_master_user_password = true`.
 
@@ -7624,6 +7993,7 @@ resource "aws_db_instance" "main" {
   engine            = "postgres"
   instance_class    = "db.t4g.micro"
   allocated_storage = 20
+  storage_encrypted = true
   username          = "app"
   # ...
 
@@ -7787,7 +8157,7 @@ Avoid double negatives by using positive names:
 # Incorrect - double negative when set to false
 variable "disable_encryption" {
   type    = bool
-  default = false  # !disable = enable... confusing
+  default = false # !disable = enable... confusing
 }
 
 # Correct - clear intent
@@ -7833,8 +8203,8 @@ variable "tags" {
 # Required string: passing null is an error
 variable "environment" {
   type        = string
-  nullable    = false
   description = "Deployment environment (required)"
+  nullable    = false
 }
 ```
 
@@ -7945,7 +8315,8 @@ A `condition` must evaluate to `true` or `false` for every input. If the express
 
 ```hcl
 variable "bucket_name" {
-  type = string
+  type        = string
+  description = "Name of the S3 bucket"
 
   validation {
     condition     = length(var.bucket_name) >= 3 && length(var.bucket_name) <= 63
@@ -7958,7 +8329,8 @@ variable "bucket_name" {
 
 ```hcl
 variable "port" {
-  type = number
+  type        = number
+  description = "Port the application listens on"
 
   validation {
     condition     = var.port >= 1 && var.port <= 65535
@@ -7967,7 +8339,8 @@ variable "port" {
 }
 
 variable "instance_count" {
-  type = number
+  type        = number
+  description = "Number of instances to create"
 
   validation {
     condition     = var.instance_count > 0 && var.instance_count <= 10
@@ -7980,7 +8353,8 @@ variable "instance_count" {
 
 ```hcl
 variable "availability_zones" {
-  type = list(string)
+  type        = list(string)
+  description = "Availability zones to deploy into"
 
   validation {
     condition     = length(var.availability_zones) >= 2
@@ -7993,7 +8367,8 @@ variable "availability_zones" {
 
 ```hcl
 variable "tags" {
-  type = map(string)
+  type        = map(string)
+  description = "Tags to apply to all resources"
 
   validation {
     condition     = contains(keys(var.tags), "Environment")
@@ -8006,7 +8381,8 @@ variable "tags" {
 
 ```hcl
 variable "db_name" {
-  type = string
+  type        = string
+  description = "Name of the database"
 
   validation {
     condition     = length(var.db_name) >= 1 && length(var.db_name) <= 63

@@ -82,8 +82,9 @@ resource "aws_security_group" "web" {
 }
 
 resource "aws_lb" "web" {
-  name    = "${local.name_prefix}-alb"
-  subnets = var.public_subnet_ids
+  name                       = "${local.name_prefix}-alb"
+  subnets                    = var.public_subnet_ids
+  drop_invalid_header_fields = true
 
   tags = merge(local.common_tags, {
     Name = "${local.name_prefix}-alb"
@@ -116,24 +117,26 @@ resource "aws_instance" "web" {
 }
 ```
 
-`local.common_tags` is still needed where `default_tags` does not apply: `aws_autoscaling_group` (iterate the map with a `dynamic "tag"` block), and reusable modules that must not rely on the caller's provider configuration (`merge(local.common_tags, { ... })`).
+`local.common_tags` is still needed where `default_tags` does not apply: `aws_autoscaling_group` (iterate the map with a `dynamic "tag"` block, see `language-dynamic-blocks`), and reusable modules, which must not rely on the caller's provider configuration. Pass the map to the module (`tags = local.common_tags`); the module merges its own tags into it (`merge(var.tags, { ... })`). The TFLint tag check also needs the tags passed to modules (see `resource-tagging`).
 
 ### Name Complex Expressions
 
 ```hcl
+data "aws_partition" "current" {}
+
 data "aws_region" "current" {}
 
 data "aws_caller_identity" "current" {}
 
 locals {
   # Name a condition instead of repeating it
-  is_production = var.environment == "prod" || var.environment == "production"
+  debug_enabled = var.log_level == "DEBUG"
 
   # Calculate subnet CIDRs
   subnet_cidrs = [for i in range(var.subnet_count) : cidrsubnet(var.vpc_cidr, 8, i)]
 
   # Build an ARN pattern (`region` requires AWS provider 6.0 or later; `name` is deprecated)
-  log_group_arn = "arn:aws:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/${var.function_name}:*"
+  log_group_arn = "arn:${data.aws_partition.current.partition}:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/${var.function_name}:*"
 }
 
 resource "aws_lambda_function" "main" {
@@ -141,10 +144,16 @@ resource "aws_lambda_function" "main" {
   role          = var.lambda_role_arn
   # ...
 
+  timeout = local.debug_enabled ? 60 : 30
+
   environment {
     variables = {
-      LOG_LEVEL = local.is_production ? "INFO" : "DEBUG"
+      LOG_LEVEL = var.log_level
     }
+  }
+
+  tracing_config {
+    mode = local.debug_enabled ? "Active" : "PassThrough"
   }
 }
 ```
@@ -152,17 +161,20 @@ resource "aws_lambda_function" "main" {
 ### Centralize Computed Values
 
 ```hcl
+data "aws_partition" "current" {}
+
 data "aws_region" "current" {}
 
 data "aws_caller_identity" "current" {}
 
 locals {
+  partition  = data.aws_partition.current.partition
   account_id = data.aws_caller_identity.current.account_id
   region     = data.aws_region.current.region
 
   # Build resource ARNs
-  bucket_arn = "arn:aws:s3:::${var.bucket_name}"
-  table_arn  = "arn:aws:dynamodb:${local.region}:${local.account_id}:table/${var.table_name}"
+  bucket_arn = "arn:${local.partition}:s3:::${var.bucket_name}"
+  table_arn  = "arn:${local.partition}:dynamodb:${local.region}:${local.account_id}:table/${var.table_name}"
 }
 ```
 
@@ -175,6 +187,7 @@ variable "users" {
     email = string
     role  = string
   }))
+  description = "Users to create, with their email address and role"
 }
 
 locals {
@@ -194,13 +207,15 @@ locals {
 
 ```hcl
 variable "enable_https" {
-  type    = bool
-  default = true
+  type        = bool
+  description = "Serve the application over HTTPS"
+  default     = true
 }
 
 variable "custom_domain" {
-  type    = string
-  default = null
+  type        = string
+  description = "Domain name of the application. Null uses <app_name>.example.com"
+  default     = null
 }
 
 locals {
@@ -240,12 +255,13 @@ locals {
 }
 
 locals {
-  # Feature flags
-  is_production     = var.environment == "prod"
-  enable_monitoring = local.is_production
-  enable_backups    = local.is_production
+  # Feature flags, derived from input variables and not from the environment name
+  enable_monitoring = var.alarm_topic_arn != null
+  enable_backups    = var.backup_retention_days > 0
 }
 ```
+
+Do not derive feature flags from the environment name (`var.environment == "prod"`). Differences between environments are variable values (see `org-workspaces`).
 
 Do not wrap a variable in a local without changing it (`vpc_cidr = var.vpc_cidr`). The extra name adds a level of indirection and no information.
 

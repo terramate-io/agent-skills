@@ -30,7 +30,10 @@ terraform fmt -recursive
 terraform init -backend=false
 terraform validate
 tflint --init
-tflint --recursive --config "$(pwd)/.tflint.hcl"
+# Every directory: all rules except the tag rule, without entering remote modules
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+# The root module and the modules it calls: all rules, including the tag rule
+tflint --config "$(pwd)/.tflint.hcl"
 ```
 
 ## Additional Context
@@ -87,7 +90,8 @@ tflint {
 }
 
 config {
-  # Also inspect remote modules. Requires `terraform init` first.
+  # Also inspect remote modules. A directory that calls a remote module must be
+  # initialized (`terraform init`) before TFLint runs there with this setting.
   # The default "local" inspects only modules with a relative source path.
   call_module_type = "all"
 }
@@ -125,7 +129,15 @@ rule "terraform_documented_outputs" {
 rule "terraform_standard_module_structure" {
   enabled = true
 }
+
+# Require the standard tags (see `resource-tagging`)
+rule "aws_resource_missing_tags" {
+  enabled = true
+  tags    = ["Environment", "Project", "Owner", "CostCenter"]
+}
 ```
+
+This is the only `.tflint.hcl` of the repository. The `resource-tagging` and `test-strategies` rules refer to it.
 
 Commonly used rules:
 
@@ -140,11 +152,34 @@ Commonly used rules:
 | `terraform_documented_variables`, `terraform_documented_outputs` | `rule` block | Missing descriptions |
 | `terraform_standard_module_structure` | `rule` block | Variables outside `variables.tf`, outputs outside `outputs.tf` |
 | `aws_instance_invalid_type` | AWS plugin default | Instance types that do not exist |
+| `aws_resource_missing_tags` | `rule` block | Taggable AWS resources without one of the listed tags |
 
-`tflint --recursive` runs TFLint in every subdirectory and resolves the configuration file relative to each of them. A `.tflint.hcl` in the repository root is therefore ignored in subdirectories unless it is passed as an absolute path:
+### Two TFLint Passes
+
+Lint a repository that contains root modules and reusable modules in two passes. Both commands run from the repository root.
 
 ```bash
-tflint --recursive --config "$(pwd)/.tflint.hcl"
+# Pass 1: every directory on its own
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+
+# Pass 2: each root module together with the modules it calls
+terraform init -backend=false
+tflint --config "$(pwd)/.tflint.hcl"
+```
+
+Pass 1 uses `--recursive`, which runs TFLint in the current directory and in every subdirectory.
+
+- `--config "$(pwd)/.tflint.hcl"`: with `--recursive`, TFLint resolves the configuration file relative to each directory it visits. A `.tflint.hcl` in the repository root is ignored in subdirectories unless it is passed as an absolute path.
+- `--call-module-type=local` overrides `call_module_type = "all"` for this pass. With `"all"`, TFLint fails with `"vpc" module is not found. Did you run "terraform init"?` in every directory that calls a registry or Git module and is not initialized. Reusable modules under `modules/` are normally not initialized.
+- `--disable-rule=aws_resource_missing_tags`: a reusable module takes its tags from a variable with the default `{}`. Linted on its own, each of its taggable resources has no tags and the rule reports it.
+
+Pass 2 runs in a root module, where the provider `default_tags` and the values passed to the modules are known. With `call_module_type = "all"` it also inspects the resources of the called modules, including registry and Git modules, so the directory must be initialized first. The `resource-tagging` rule describes what the tag rule counts as present.
+
+For a root module in a subdirectory, run pass 2 with `--chdir`:
+
+```bash
+terraform -chdir=envs/dev init -backend=false
+tflint --chdir=envs/dev --config "$(pwd)/.tflint.hcl"
 ```
 
 ### Pre-commit Hook
@@ -160,7 +195,11 @@ repos:
       - id: terraform_tflint
         args:
           - --args=--config=__GIT_WORKING_DIR__/.tflint.hcl
+          - --args=--call-module-type=local
+          - --args=--disable-rule=aws_resource_missing_tags
 ```
+
+The `terraform_tflint` hook runs TFLint separately in every directory that contains a changed file, which is pass 1 for those directories. The tag rule (pass 2) runs in CI and in `make lint`.
 
 Install and run:
 
@@ -181,7 +220,9 @@ on:
     paths:
       - '**.tf'
       - '**.tfvars'
+      - '**.tftest.hcl'
       - '.tflint.hcl'
+      - '.github/workflows/terraform-lint.yml'
 
 jobs:
   lint:
@@ -213,16 +254,19 @@ jobs:
           # Avoids GitHub API rate limits when downloading plugins
           GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Run TFLint
-        run: tflint --recursive --config "$(pwd)/.tflint.hcl"
+      - name: TFLint, every directory
+        run: tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+
+      - name: TFLint, root module with tag rule
+        run: tflint --config "$(pwd)/.tflint.hcl"
 ```
 
-The `Terraform Init` and `Terraform Validate` steps cover the root module in the repository root. Repeat them for every other root module. For OpenTofu, replace `hashicorp/setup-terraform@v4` with `opentofu/setup-opentofu@v2` and `terraform` with `tofu`.
+The `Terraform Init`, `Terraform Validate` and `TFLint, root module with tag rule` steps cover the root module in the repository root. Repeat them for every other root module, with `-chdir=<dir>` for `terraform` and `--chdir=<dir>` for `tflint`. For OpenTofu, replace `hashicorp/setup-terraform@v4` with `opentofu/setup-opentofu@v2` and `terraform` with `tofu`.
 
 ### Makefile for Local Development
 
 ```makefile
-.PHONY: fmt fmt-check lint validate check
+.PHONY: fmt fmt-check init validate lint check
 
 fmt:
 	terraform fmt -recursive
@@ -230,13 +274,16 @@ fmt:
 fmt-check:
 	terraform fmt -check -recursive -diff
 
-lint:
-	tflint --init
-	tflint --recursive --config "$(CURDIR)/.tflint.hcl"
+init:
+	terraform init -backend=false -input=false
 
-validate:
-	terraform init -backend=false
+validate: init
 	terraform validate
+
+lint: init
+	tflint --init
+	tflint --recursive --config "$(CURDIR)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+	tflint --config "$(CURDIR)/.tflint.hcl"
 
 check: fmt-check validate lint
 	@echo "All checks passed"

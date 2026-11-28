@@ -70,6 +70,8 @@ provider "aws" {
 ### Environment-Specific IAM Policies
 
 ```hcl
+data "aws_partition" "current" {}
+
 # Role for dev environment - broader permissions
 resource "aws_iam_role" "terraform_dev" {
   name = "terraform-dev-role"
@@ -78,7 +80,7 @@ resource "aws_iam_role" "terraform_dev" {
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { AWS = "arn:aws:iam::${var.dev_account_id}:root" }
+      Principal = { AWS = "arn:${data.aws_partition.current.partition}:iam::${var.dev_account_id}:root" }
       Action    = "sts:AssumeRole"
     }]
   })
@@ -92,7 +94,7 @@ resource "aws_iam_role" "terraform_prod" {
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { AWS = "arn:aws:iam::${var.prod_account_id}:root" }
+      Principal = { AWS = "arn:${data.aws_partition.current.partition}:iam::${var.prod_account_id}:root" }
       Action    = "sts:AssumeRole"
       Condition = {
         Bool = { "aws:MultiFactorAuthPresent" = "true" } # Require MFA
@@ -161,6 +163,8 @@ jobs:
     steps:
       - run: echo "plan and apply prod" # ...
 ```
+
+Required reviewers on a private repository need GitHub Enterprise. On GitHub Free, Pro and Team they are available only for public repositories, and without them the `deploy-prod` job starts without approval.
 
 See `org-change-workflow` for a complete workflow.
 

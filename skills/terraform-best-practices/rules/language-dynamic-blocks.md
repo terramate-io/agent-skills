@@ -78,16 +78,18 @@ resource "aws_vpc_security_group_egress_rule" "all" {
 }
 ```
 
+Trivy reports the egress rule as AWS-0104 (CRITICAL, unrestricted egress). Restrict the destination, or list `AWS-0104` in `.trivyignore` with the reason (see `test-policy-as-code`).
+
 ### Variable Number of Rules: `for_each` on the Standalone Resource
 
 ```hcl
 variable "ingress_rules" {
-  description = "Ingress rules keyed by a stable name. One CIDR block per rule."
   type = map(object({
     description = string
     cidr_ipv4   = string
     port        = number
   }))
+  description = "Ingress rules keyed by a stable name. One CIDR block per rule."
   default = {
     http = {
       description = "HTTP"
@@ -116,22 +118,26 @@ resource "aws_vpc_security_group_ingress_rule" "web" {
 
 ### Variable Number of Nested Blocks in a Reusable Module: `dynamic`
 
-Use a `dynamic` block when the nested block has no standalone resource and the caller of the module decides how many there are.
+Use a `dynamic` block when the nested block has no standalone resource and the caller of the module decides how many there are. The `tag` blocks of `aws_autoscaling_group` are the second accepted case, also in a root module: iterate the map of common tags (see "Iterating Over a Map" below and `language-locals`).
 
 ```hcl
 variable "data_volumes" {
-  description = "Additional EBS volumes to attach to each instance."
   type = list(object({
     device_name = string
     size_gb     = number
   }))
-  default = []
+  description = "Additional EBS volumes to attach to each instance."
+  default     = []
 }
 
 resource "aws_launch_template" "app" {
   name_prefix   = "app-"
   image_id      = var.ami_id
   instance_type = var.instance_type
+
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
 
   dynamic "block_device_mappings" {
     for_each = var.data_volumes
@@ -156,8 +162,8 @@ Inside `content`, the iterator object is named after the block type. It has a `k
 
 ```hcl
 variable "tags" {
-  description = "Tags to set on the Auto Scaling group and its instances."
   type        = map(string)
+  description = "Tags to set on the Auto Scaling group and its instances."
   default     = {}
 }
 
@@ -169,7 +175,7 @@ resource "aws_autoscaling_group" "app" {
 
   launch_template {
     id      = aws_launch_template.app.id
-    version = "$Latest"
+    version = aws_launch_template.app.latest_version
   }
 
   # The provider's default_tags do not apply to Auto Scaling group tag blocks
@@ -184,18 +190,20 @@ resource "aws_autoscaling_group" "app" {
 }
 ```
 
+The TFLint rule `aws_resource_missing_tags` expands a `dynamic "tag"` block only if it knows the value of `for_each`. The `resource-tagging` rule describes when it reports such an Auto Scaling group.
+
 ### Optional Single Block
 
 A nested block that appears zero or one time can be driven by a variable that defaults to `null`. The splat expression `var.x[*]` returns an empty list for `null` and a one-element list otherwise.
 
 ```hcl
 variable "point_in_time_restore" {
-  description = "Restore the instance from another instance at a point in time. Null creates an empty instance."
   type = object({
     source_db_instance_identifier = string
     restore_time                  = string
   })
-  default = null
+  description = "Restore the instance from another instance at a point in time. Null creates an empty instance."
+  default     = null
 }
 
 resource "aws_db_instance" "main" {
@@ -219,8 +227,8 @@ A `dynamic` block that produces zero blocks fails when the resource requires at 
 
 ```hcl
 variable "kms_key_id" {
-  description = "KMS key for bucket encryption. Null keeps the S3 default (SSE-S3)."
   type        = string
+  description = "KMS key for bucket encryption. Null keeps the S3 default (SSE-S3)."
   default     = null
 }
 

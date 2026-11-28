@@ -16,6 +16,8 @@ terraform apply
 # No idea what happened or why
 ```
 
+**Problem:** The error message alone does not show which API call failed or what the provider sent, so the cause has to be guessed.
+
 ## Correct
 
 ```bash

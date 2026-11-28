@@ -23,7 +23,7 @@ resource "aws_subnet" "public" {
   # ...
 }
 
-resource "aws_eks_cluster" "cluster" {
+resource "aws_eks_cluster" "main" {
   name = var.cluster_name
   # ...
 }
@@ -55,34 +55,38 @@ resource "aws_vpc" "main" {
   tags       = var.tags
 }
 
+# for_each over the CIDR blocks: removing one block removes only that subnet
 resource "aws_subnet" "public" {
-  count      = length(var.public_subnet_cidrs)
+  for_each   = toset(var.public_subnet_cidrs)
   vpc_id     = aws_vpc.main.id
-  cidr_block = var.public_subnet_cidrs[count.index]
+  cidr_block = each.value
 }
 
 resource "aws_subnet" "private" {
-  count      = length(var.private_subnet_cidrs)
+  for_each   = toset(var.private_subnet_cidrs)
   vpc_id     = aws_vpc.main.id
-  cidr_block = var.private_subnet_cidrs[count.index]
+  cidr_block = each.value
 }
 
 output "vpc_id" {
-  value = aws_vpc.main.id
+  description = "ID of the VPC"
+  value       = aws_vpc.main.id
 }
 
 output "public_subnet_ids" {
-  value = aws_subnet.public[*].id
+  description = "IDs of the public subnets"
+  value       = [for subnet in aws_subnet.public : subnet.id]
 }
 
 output "private_subnet_ids" {
-  value = aws_subnet.private[*].id
+  description = "IDs of the private subnets"
+  value       = [for subnet in aws_subnet.private : subnet.id]
 }
 ```
 
 ```hcl
 # modules/eks - does ONE thing: creates Kubernetes cluster
-resource "aws_eks_cluster" "cluster" {
+resource "aws_eks_cluster" "main" {
   name     = var.cluster_name
   role_arn = var.cluster_role_arn
 
@@ -105,13 +109,13 @@ module "networking" {
 module "iam" {
   source = "./modules/iam"
 
-  cluster_name = "prod-cluster"
+  cluster_name = "myapp-prod"
 }
 
 module "eks" {
   source = "./modules/eks"
 
-  cluster_name     = "prod-cluster"
+  cluster_name     = "myapp-prod"
   subnet_ids       = module.networking.private_subnet_ids
   cluster_role_arn = module.iam.eks_cluster_role_arn
 }
@@ -119,7 +123,7 @@ module "eks" {
 module "database" {
   source = "./modules/rds"
 
-  db_name    = "prod-db"
+  db_name    = "myapp-prod"
   vpc_id     = module.networking.vpc_id
   subnet_ids = module.networking.private_subnet_ids
 }
@@ -132,6 +136,10 @@ module "database" {
 3. **Composable** - Modules should work together via outputs/inputs
 4. **Testable** - Each module can be tested independently
 5. **Reusable** - Same module works across environments
+
+### Splitting an Existing Module
+
+Moving a resource from one module into another changes its address, and Terraform plans to destroy and recreate it. Add a `moved` block for every resource that moves, and check that the plan shows `has moved to` and `0 to destroy` (see `resource-count-vs-foreach`).
 
 ## Additional Context
 

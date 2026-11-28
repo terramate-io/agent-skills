@@ -40,6 +40,8 @@ resource "aws_iam_role_policy" "app" {
 ## Correct
 
 ```hcl
+data "aws_partition" "current" {}
+
 data "aws_caller_identity" "current" {}
 
 data "aws_region" "current" {}
@@ -63,6 +65,7 @@ data "aws_subnets" "private" {
 }
 
 locals {
+  partition  = data.aws_partition.current.partition # aws, aws-cn or aws-us-gov
   account_id = data.aws_caller_identity.current.account_id
   region     = data.aws_region.current.region # AWS provider 6.0 or later; `name` is deprecated
 }
@@ -82,7 +85,7 @@ resource "aws_iam_role_policy" "app" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage"]
-      Resource = "arn:aws:sqs:${local.region}:${local.account_id}:orders"
+      Resource = "arn:${local.partition}:sqs:${local.region}:${local.account_id}:orders"
     }]
   })
 }
@@ -118,7 +121,7 @@ The alternative is to pin by exact name and set `include_deprecated = true`. Pub
 ```hcl
 data "aws_ami" "app" {
   owners             = ["123456789012"] # Account that publishes the AMI
-  include_deprecated = true # A pinned AMI must still be found after its deprecation date
+  include_deprecated = true             # A pinned AMI must still be found after its deprecation date
 
   filter {
     name   = "name"
@@ -134,13 +137,32 @@ data "aws_availability_zones" "available" {
   state = "available"
 }
 
+variable "private_subnets" {
+  type = map(object({
+    availability_zone = string
+    cidr_block        = string
+  }))
+  description = "Private subnets keyed by name, each with its availability zone and CIDR block"
+}
+
+# Each subnet names its zone and CIDR block. The data source checks the input.
 resource "aws_subnet" "private" {
-  count             = 3
+  for_each = var.private_subnets
+
   vpc_id            = aws_vpc.main.id
-  cidr_block        = cidrsubnet(var.vpc_cidr, 8, count.index)
-  availability_zone = data.aws_availability_zones.available.names[count.index]
+  availability_zone = each.value.availability_zone
+  cidr_block        = each.value.cidr_block
+
+  lifecycle {
+    precondition {
+      condition     = contains(data.aws_availability_zones.available.names, each.value.availability_zone)
+      error_message = "Availability zone ${each.value.availability_zone} is not available in this region."
+    }
+  }
 }
 ```
+
+Do not assign zones and CIDR blocks by position (`names[count.index]`, `cidrsubnet(..., count.index)`): the list of zones can change, and every later subnet is then replaced (see `resource-count-vs-foreach`).
 
 ### Reference Existing Resources
 

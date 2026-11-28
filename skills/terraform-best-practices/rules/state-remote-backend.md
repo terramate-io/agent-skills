@@ -12,7 +12,7 @@ Local state files are a single point of failure and make collaboration impossibl
 ```hcl
 # No backend configuration - state stored locally
 terraform {
-  required_version = ">= 1.11"
+  required_version = "~> 1.11"
 }
 
 resource "aws_instance" "web" {
@@ -27,7 +27,7 @@ resource "aws_instance" "web" {
 
 ```hcl
 terraform {
-  required_version = ">= 1.11"
+  required_version = "~> 1.11"
 
   backend "s3" {
     bucket       = "my-terraform-state"

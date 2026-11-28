@@ -104,7 +104,7 @@ The impact column is the typical priority of the rules in a category. Each rule 
 
 ### 10. Testing & Validation (LOW) - 2 rules
 
-- `test-strategies` - Testing pyramid (validate, lint, plan, integration)
+- `test-strategies` (MEDIUM) - Testing pyramid (validate, lint, plan, integration)
 - `test-policy-as-code` - Implement policy checks (OPA/Conftest, Checkov, Trivy)
 
 ## How to Use
@@ -119,7 +119,7 @@ rules/module-versioning.md
 
 Each rule file contains:
 - Brief explanation of why it matters
-- Incorrect code example with explanation
+- Incorrect example
 - Correct code example with explanation
 - Additional context and references
 

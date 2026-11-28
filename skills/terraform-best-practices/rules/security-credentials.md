@@ -58,7 +58,7 @@ concurrency: production
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment: production # part of the OIDC subject, can require reviewers
+    environment: production # part of the OIDC subject; can require reviewers (private repositories: GitHub Enterprise only)
     steps:
       - uses: actions/checkout@v7
 
@@ -72,7 +72,7 @@ jobs:
           aws-region: us-east-1
 
       - run: terraform init -input=false
-      - run: terraform plan -input=false -out=tfplan
+      - run: terraform plan -input=false -var-file=prod.tfvars -out=tfplan
       - run: terraform apply -input=false tfplan
 ```
 
@@ -99,6 +99,7 @@ resource "aws_iam_role" "github_actions_deploy" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          # Name-only format. See below for repositories created after 2026-07-15
           "token.actions.githubusercontent.com:sub" = "repo:myorg/myrepo:environment:production"
         }
       }
@@ -122,6 +123,7 @@ resource "aws_iam_role" "github_actions_plan" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          # Name-only format. See below for repositories created after 2026-07-15
           "token.actions.githubusercontent.com:sub" = [
             "repo:myorg/myrepo:pull_request",
             "repo:myorg/myrepo:ref:refs/heads/main",
@@ -218,6 +220,7 @@ provider "aws" {
   region = "us-east-1"
 
   assume_role {
+    # Literal partition: a data source of this provider cannot configure the provider itself
     role_arn     = "arn:aws:iam::${var.prod_account_id}:role/TerraformRole"
     session_name = "terraform-prod"
     external_id  = var.external_id
@@ -272,7 +275,11 @@ secret*.tfvars
 # Credentials and keys
 .env
 .env.*
-credentials*
+!.env.example
+credentials
+!credentials/
+credentials.json
+credentials.ini
 *.pem
 *.key
 

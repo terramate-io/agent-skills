@@ -61,6 +61,8 @@ resource "kubernetes_config_map_v1" "config" {
 ### Use jsonencode() for JSON
 
 ```hcl
+data "aws_partition" "current" {}
+
 resource "aws_iam_role_policy" "lambda" {
   name = "lambda-policy"
   role = aws_iam_role.lambda.id
@@ -74,7 +76,7 @@ resource "aws_iam_role_policy" "lambda" {
           "s3:GetObject",
           "s3:PutObject",
         ]
-        Resource = "arn:aws:s3:::${var.bucket_name}/*"
+        Resource = "arn:${data.aws_partition.current.partition}:s3:::${var.bucket_name}/*"
       }
     ]
   })
@@ -84,6 +86,8 @@ resource "aws_iam_role_policy" "lambda" {
 ### Use the IAM Policy Document Data Source
 
 ```hcl
+data "aws_partition" "current" {}
+
 data "aws_iam_policy_document" "lambda" {
   statement {
     effect = "Allow"
@@ -91,7 +95,7 @@ data "aws_iam_policy_document" "lambda" {
       "s3:GetObject",
       "s3:PutObject",
     ]
-    resources = ["arn:aws:s3:::${var.bucket_name}/*"]
+    resources = ["arn:${data.aws_partition.current.partition}:s3:::${var.bucket_name}/*"]
   }
 
   statement {

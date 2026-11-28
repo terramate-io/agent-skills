@@ -80,15 +80,32 @@ One workflow covers pull requests and merges. On a pull request it validates, sc
 # - .terraform.lock.hcl and prod.tfvars are committed.
 # - AWS_PLAN_ROLE_ARN and AWS_APPLY_ROLE_ARN are Actions variables that hold the
 #   ARNs of two IAM roles which trust GitHub's OIDC provider.
-# - The "production" environment has required reviewers.
+# - The "production" environment has required reviewers. On a private repository
+#   this needs GitHub Enterprise (see the notes below the workflow).
 name: Terraform
 
 on:
   pull_request:
-    paths: ['**.tf', '**.tfvars', '**.terraform.lock.hcl', '.github/workflows/terraform.yml']
+    paths:
+      - '**.tf'
+      - '**.tfvars'
+      - '**.tftpl'
+      - '**.tftest.hcl'
+      - '**.terraform.lock.hcl'
+      - 'policy/**'
+      - '.trivyignore'
+      - '.github/workflows/terraform.yml'
   push:
     branches: [main]
-    paths: ['**.tf', '**.tfvars', '**.terraform.lock.hcl', '.github/workflows/terraform.yml']
+    paths: # same list as for pull_request
+      - '**.tf'
+      - '**.tfvars'
+      - '**.tftpl'
+      - '**.tftest.hcl'
+      - '**.terraform.lock.hcl'
+      - 'policy/**'
+      - '.trivyignore'
+      - '.github/workflows/terraform.yml'
 
 permissions:
   contents: read
@@ -132,6 +149,7 @@ jobs:
           scan-type: config
           version: v0.76.2   # Trivy release that the action installs
           scan-ref: .
+          tf-vars: prod.tfvars
           severity: HIGH,CRITICAL
           exit-code: '1'
 
@@ -225,12 +243,14 @@ jobs:
 
 Notes on this workflow:
 
+- Required reviewers on a private repository need GitHub Enterprise. On GitHub Free, Pro and Team they are available only for public repositories. Without them the `apply` job starts as soon as `plan` has finished, without approval. On those plans, remove the `apply` job from this workflow and apply from a separate workflow that is started by hand (`on: workflow_dispatch`) and creates its own plan.
+- The `paths` filters list every file type that changes the plan or the checks: Terraform files, variable files, templates read with `templatefile()` (`*.tftpl`), test files, the lock file, the Conftest policies and `.trivyignore`. Add other files that the configuration reads with `file()`. A change to a file that no pattern matches gets no plan and no apply.
 - `permissions: id-token: write` is required for `role-to-assume`. Without it the OIDC token request fails.
 - `terraform_wrapper: false` makes `terraform show` write only the plan to `plan.txt`. The comment step reads that file; it does not depend on step outputs.
-- The plan role needs read access to the infrastructure and read/write access to the state lock. Its trust policy must accept two subjects, because the `plan` job runs for pull requests and for pushes to `main`: `repo:myorg/myrepo:pull_request` and `repo:myorg/myrepo:ref:refs/heads/main` (use `StringEquals` with a list of both). Only the apply role can change infrastructure, and its trust policy accepts only `repo:myorg/myrepo:environment:production`. See `security-credentials` for both trust policies.
+- The plan role needs read access to the infrastructure and read/write access to the state lock. Its trust policy must accept two subjects, because the `plan` job runs for pull requests and for pushes to `main`: `repo:myorg/myrepo:pull_request` and `repo:myorg/myrepo:ref:refs/heads/main` (use `StringEquals` with a list of both). Only the apply role can change infrastructure, and its trust policy accepts only `repo:myorg/myrepo:environment:production`. Repositories created, renamed or transferred after 2026-07-15 send `repo:myorg@<owner id>/myrepo@<repo id>:...` instead. See `security-credentials` for the format and both trust policies.
 - The reviewer of the `production` environment reads the plan in the log of the `plan` job of the same run. `apply` applies that exact file. If the state changed in between, Terraform rejects the plan as stale and the run must be repeated.
 - A saved plan contains resolved values in clear text, and everyone with read access to the repository can download workflow artifacts. Keep the retention short, and do not use this pattern in a public repository.
-- The plan artifact expires after one day. Approve within that time, or re-run the workflow to get a fresh plan. While a run waits for approval, later runs on `main` wait in the concurrency group.
+- The plan artifact expires after one day. Approve within that time, or re-run the workflow to get a fresh plan. While a run waits for approval, the newest later run on `main` waits in the concurrency group and older waiting runs are cancelled. Set `queue: max` in the `concurrency` block to keep up to 100 waiting runs.
 - Enable "Require branches to be up to date before merging" on `main` so that the plan reviewed in the pull request matches the plan produced after the merge. This setting needs required status checks. If the jobs of this workflow are required status checks, remove the `paths` filters, otherwise pull requests that change no Terraform file cannot be merged.
 - Pull requests from forks get a read-only token without OIDC: the `plan` job fails for them. Plan such changes from a branch in the repository.
 - For OpenTofu, replace the setup step with `opentofu/setup-opentofu@v2` (inputs `tofu_version` and `tofu_wrapper`) and call `tofu` instead of `terraform`.
@@ -247,7 +267,7 @@ Notes on this workflow:
 # - AWS_PLAN_ROLE_ARN and AWS_APPLY_ROLE_ARN are CI/CD variables that hold the
 #   ARNs of two IAM roles which trust the GitLab OIDC provider. AWS_REGION is
 #   set as a CI/CD variable too.
-# - "production" is a protected environment.
+# - "production" is a protected environment (GitLab Premium or Ultimate, see below).
 stages:
   - validate
   - plan
@@ -286,7 +306,7 @@ scan:
     name: aquasec/trivy:0.76.2
     entrypoint: [""]
   script:
-    - trivy config --severity HIGH,CRITICAL --exit-code 1 .
+    - trivy config --severity HIGH,CRITICAL --exit-code 1 --tf-vars prod.tfvars .
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
@@ -327,6 +347,67 @@ apply:
 
 Each job sets `AWS_ROLE_ARN` to its own role. The subject of the ID token is `project_path:mygroup/myproject:ref_type:branch:ref:<branch>`. The apply role's trust policy accepts only `project_path:mygroup/myproject:ref_type:branch:ref:main`. The plan role is read-only (plus read/write access to the state lock) and can accept any branch of the project. With one shared role, everyone who can push a branch could change `.gitlab-ci.yml` and apply with it: the protected environment protects the job, not the role.
 
+The IAM OIDC provider and the two trust policies. The condition keys are `gitlab.com:aud` and `gitlab.com:sub`; for a self-managed instance the prefix is the host name of the instance.
+
+```hcl
+resource "aws_iam_openid_connect_provider" "gitlab" {
+  url            = "https://gitlab.com"
+  client_id_list = ["https://gitlab.com"] # the aud of id_tokens in .gitlab-ci.yml
+}
+
+# Apply role: only pipelines on the main branch
+resource "aws_iam_role" "gitlab_apply" {
+  name = "GitLabApply"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        Federated = aws_iam_openid_connect_provider.gitlab.arn
+      }
+      Action = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "gitlab.com:aud" = "https://gitlab.com"
+          "gitlab.com:sub" = "project_path:mygroup/myproject:ref_type:branch:ref:main"
+        }
+      }
+    }]
+  })
+}
+
+# Plan role: any branch of the project, attach read-only permissions only
+resource "aws_iam_role" "gitlab_plan" {
+  name = "GitLabPlan"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        Federated = aws_iam_openid_connect_provider.gitlab.arn
+      }
+      Action = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "gitlab.com:aud" = "https://gitlab.com"
+        }
+        StringLike = {
+          "gitlab.com:sub" = "project_path:mygroup/myproject:ref_type:branch:ref:*"
+        }
+      }
+    }]
+  })
+}
+```
+
+On GitLab.com, AWS also supports the condition keys `gitlab.com:namespace_id` and `gitlab.com:project_id`. Add them to both policies: the numeric IDs do not change when the group or project is renamed.
+
+Protected environments need GitLab Premium or Ultimate. On GitLab Free, protect the default branch instead: only users who are allowed to merge or push to a protected branch can run the manual `apply` job on it.
+
+For OpenTofu, replace `terraform` with `tofu` in all jobs and use an image that contains the `tofu` binary. OpenTofu publishes no image for direct use since version 1.10: build one that copies `/usr/local/bin/tofu` from `ghcr.io/opentofu/opentofu:1.13.10-minimal`.
+
 ### Atlantis
 
 Atlantis plans when a pull request is opened or updated and applies when someone comments `atlantis apply`, before the merge.
@@ -340,7 +421,8 @@ projects:
     workflow: prod
     autoplan:
       enabled: true
-      when_modified: ["*.tf", "*.tfvars", ".terraform.lock.hcl"]
+      # Relative to dir. "*.tf*" also matches .tfvars, .tftpl and .tftest.hcl
+      when_modified: ["**/*.tf*", "**/.terraform.lock.hcl"]
     apply_requirements: [approved, mergeable]
 
 workflows:
@@ -366,6 +448,10 @@ repos:
 ```
 
 A custom `run` step that needs the plan must use the paths Atlantis provides, for example `terraform show -json $PLANFILE > $SHOWFILE`.
+
+`when_modified` uses `.dockerignore` syntax, and its paths are relative to the project directory. A pattern without `**/`, such as `*.tf`, matches only files directly in that directory and skips `modules/web-service/main.tf`.
+
+For OpenTofu, set `terraform_distribution: opentofu` in the project (Atlantis 0.33.0 or later), or start the server with `--default-tf-distribution=opentofu`.
 
 ## Additional Context
 
@@ -400,7 +486,7 @@ cost:
 
 ### Environment Promotion
 
-Apply the same commit to dev, then staging, then production. Each environment has its own state, its own tfvars file, and its own credentials. Dev and staging can apply without approval; production requires a reviewer. With several environments, run the `plan` and `apply` jobs once per environment (a job matrix or one workflow per environment) and make production depend on staging.
+Apply the same commit to dev, then staging, then production. Each environment has its own state, its own tfvars file, and its own credentials. Dev and staging can apply without approval; production requires a reviewer. Required reviewers (GitHub) and protected environments (GitLab) are not available on every plan, as described above. With several environments, run the `plan` and `apply` jobs once per environment (a job matrix or one workflow per environment) and make production depend on staging.
 
 ### Rollback
 

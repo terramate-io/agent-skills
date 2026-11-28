@@ -33,10 +33,11 @@ Version control provides a complete history of infrastructure changes, enables c
 
 ```bash
 # Every configuration in version control
-git init
+git init -b main
 git add .gitignore main.tf variables.tf outputs.tf versions.tf .terraform.lock.hcl
 git commit -m "Initial infrastructure configuration"
-git push origin main
+git remote add origin git@github.com:myorg/infrastructure.git
+git push -u origin main
 ```
 
 ### Repository Organization
@@ -139,7 +140,11 @@ secret*.tfvars
 # Credentials and keys
 .env
 .env.*
-credentials*
+!.env.example
+credentials
+!credentials/
+credentials.json
+credentials.ini
 *.pem
 *.key
 
@@ -161,5 +166,5 @@ git commit -m "Upgrade AWS provider to 6.74.0"
 
 ## References
 
-- [Version Control Best Practices](https://developer.hashicorp.com/terraform/cloud-docs/recommended-practices/part3.2)
+- [Part 3.2: Move from semi-automation to infrastructure as code](https://developer.hashicorp.com/terraform/cloud-docs/recommended-practices/part3.2)
 - [Git Workflow Strategies](https://www.atlassian.com/git/tutorials/comparing-workflows)

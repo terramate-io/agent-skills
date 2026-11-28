@@ -103,7 +103,7 @@ Avoid double negatives by using positive names:
 # Incorrect - double negative when set to false
 variable "disable_encryption" {
   type    = bool
-  default = false  # !disable = enable... confusing
+  default = false # !disable = enable... confusing
 }
 
 # Correct - clear intent
@@ -149,8 +149,8 @@ variable "tags" {
 # Required string: passing null is an error
 variable "environment" {
   type        = string
-  nullable    = false
   description = "Deployment environment (required)"
+  nullable    = false
 }
 ```
 

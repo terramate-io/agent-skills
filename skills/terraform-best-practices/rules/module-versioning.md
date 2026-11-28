@@ -89,7 +89,7 @@ Use Renovate or Dependabot to raise pinned versions through pull requests. To up
 terraform init
 ```
 
-Only a range constraint needs `terraform init -upgrade` to move to a newer matching version, and that command also upgrades providers within their constraints and changes the lock file.
+Only a range constraint needs `terraform init -upgrade` to move to a newer matching version, and that command also upgrades providers within their constraints and changes the lock file. `terraform get -update` moves modules only and leaves providers and the lock file alone.
 
 ## References
 

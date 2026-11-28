@@ -165,6 +165,10 @@ The address is already in state (OpenTofu: `Resource already managed by OpenTofu
 - [ ] `import` blocks removed or kept deliberately as a record
 - [ ] Team notified of newly managed resources
 
+### Renaming or Releasing Imported Resources
+
+Changing the address of an imported resource (a rename, `count` to `for_each`, a move into a module) plans a destroy and a create unless a `moved` block records the change. To hand a resource back to manual management without destroying it, use a `removed` block with `destroy = false`. Both are described in `resource-count-vs-foreach`.
+
 ### Preventing Accidental Destruction
 
 ```hcl

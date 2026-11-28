@@ -132,18 +132,18 @@ Add a prefix when a module configures more than one kind of object, so that it i
 ```hcl
 # Name outputs after the object and the attribute
 output "vpc_id" {
-  value       = aws_vpc.main.id
   description = "ID of the VPC"
+  value       = aws_vpc.main.id
 }
 
 output "vpc_cidr_block" {
-  value       = aws_vpc.main.cidr_block
   description = "CIDR block of the VPC"
+  value       = aws_vpc.main.cidr_block
 }
 
 output "public_subnet_ids" {
-  value       = aws_subnet.public[*].id
   description = "List of public subnet IDs"
+  value       = [for subnet in aws_subnet.public : subnet.id]
 }
 ```
 
@@ -157,15 +157,15 @@ resource "aws_vpc" "main" {
 }
 
 resource "aws_subnet" "public" {
-  count      = length(var.public_subnets)
+  for_each   = toset(var.public_subnets)
   vpc_id     = aws_vpc.main.id
-  cidr_block = var.public_subnets[count.index]
+  cidr_block = each.value
 }
 
 resource "aws_subnet" "private" {
-  count      = length(var.private_subnets)
+  for_each   = toset(var.private_subnets)
   vpc_id     = aws_vpc.main.id
-  cidr_block = var.private_subnets[count.index]
+  cidr_block = each.value
 }
 ```
 

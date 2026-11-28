@@ -19,6 +19,8 @@ terraform apply
 terraform apply  # Takes forever with 500+ resources
 ```
 
+**Problem:** The default of 10 concurrent operations is too high for an API with strict rate limits and lower than necessary for a large configuration on an API that allows more.
+
 ## Correct
 
 ```bash

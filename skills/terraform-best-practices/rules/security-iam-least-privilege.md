@@ -10,7 +10,7 @@ Overly permissive IAM policies increase blast radius when credentials are compro
 ## Incorrect
 
 ```hcl
-resource "aws_iam_role_policy" "lambda_policy" {
+resource "aws_iam_role_policy" "lambda" {
   name = "lambda-policy"
   role = aws_iam_role.lambda.id
 
@@ -38,7 +38,7 @@ resource "aws_cloudwatch_log_group" "lambda" {
   retention_in_days = 30
 }
 
-resource "aws_iam_role_policy" "lambda_policy" {
+resource "aws_iam_role_policy" "lambda" {
   name = "lambda-policy"
   role = aws_iam_role.lambda.id
 

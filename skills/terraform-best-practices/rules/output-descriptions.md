@@ -28,7 +28,9 @@ output "endpoint" {
 ## Correct
 
 ```hcl
-# Argument order from the Terraform style guide: description, value, sensitive
+# Argument order from the Terraform style guide: description, value, sensitive.
+# The guide also lists an output `type` first. OpenTofu 1.13 rejects that argument,
+# so leave it out of code that both tools read.
 output "vpc_id" {
   description = "The ID of the VPC"
   value       = aws_vpc.main.id
@@ -36,7 +38,7 @@ output "vpc_id" {
 
 output "subnet_ids" {
   description = "List of private subnet IDs"
-  value       = aws_subnet.private[*].id
+  value       = [for subnet in aws_subnet.private : subnet.id]
 }
 
 output "endpoint" {

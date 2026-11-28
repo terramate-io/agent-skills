@@ -77,7 +77,8 @@ A `condition` must evaluate to `true` or `false` for every input. If the express
 
 ```hcl
 variable "bucket_name" {
-  type = string
+  type        = string
+  description = "Name of the S3 bucket"
 
   validation {
     condition     = length(var.bucket_name) >= 3 && length(var.bucket_name) <= 63
@@ -90,7 +91,8 @@ variable "bucket_name" {
 
 ```hcl
 variable "port" {
-  type = number
+  type        = number
+  description = "Port the application listens on"
 
   validation {
     condition     = var.port >= 1 && var.port <= 65535
@@ -99,7 +101,8 @@ variable "port" {
 }
 
 variable "instance_count" {
-  type = number
+  type        = number
+  description = "Number of instances to create"
 
   validation {
     condition     = var.instance_count > 0 && var.instance_count <= 10
@@ -112,7 +115,8 @@ variable "instance_count" {
 
 ```hcl
 variable "availability_zones" {
-  type = list(string)
+  type        = list(string)
+  description = "Availability zones to deploy into"
 
   validation {
     condition     = length(var.availability_zones) >= 2
@@ -125,7 +129,8 @@ variable "availability_zones" {
 
 ```hcl
 variable "tags" {
-  type = map(string)
+  type        = map(string)
+  description = "Tags to apply to all resources"
 
   validation {
     condition     = contains(keys(var.tags), "Environment")
@@ -138,7 +143,8 @@ variable "tags" {
 
 ```hcl
 variable "db_name" {
-  type = string
+  type        = string
+  description = "Name of the database"
 
   validation {
     condition     = length(var.db_name) >= 1 && length(var.db_name) <= 63

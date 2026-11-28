@@ -29,9 +29,10 @@ resource "aws_instance" "web" {
 
 ```hcl
 resource "aws_db_instance" "production" {
-  identifier     = "production-db"
-  engine         = "postgres"
-  instance_class = "db.r5.large"
+  identifier        = "production-db"
+  engine            = "postgres"
+  instance_class    = "db.r5.large"
+  storage_encrypted = true
   # ...
 
   deletion_protection = true # Enforced by AWS, also outside Terraform
@@ -127,6 +128,10 @@ resource "aws_launch_template" "web" {
   name_prefix = "web-lt-"
   # ...
 
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
+
   lifecycle {
     create_before_destroy = true
   }
@@ -140,9 +145,10 @@ resource "aws_launch_template" "web" {
 ```hcl
 # Prevent accidental deletion of production database
 resource "aws_db_instance" "production" {
-  identifier     = "production-db"
-  engine         = "postgres"
-  instance_class = "db.r5.large"
+  identifier        = "production-db"
+  engine            = "postgres"
+  instance_class    = "db.r5.large"
+  storage_encrypted = true
   # ...
 
   deletion_protection = true
@@ -191,7 +197,7 @@ OpenTofu titles the error `Resource instance cannot be destroyed` and suggests `
 
 ### Limits of prevent_destroy
 
-`prevent_destroy` only works while the resource block is in the configuration. If the whole `resource` block is removed, Terraform plans to destroy the object and reports no error. It also does not stop deletion outside Terraform, for example in the AWS console.
+`prevent_destroy` only works while the resource block is in the configuration. If the whole `resource` block is removed, Terraform plans to destroy the object and reports no error. To take an object out of the configuration without destroying it, use a `removed` block with `destroy = false`; to rename or move it, use a `moved` block (see `resource-count-vs-foreach`). It also does not stop deletion outside Terraform, for example in the AWS console.
 
 Combine it with protection that the provider enforces, such as `deletion_protection = true` on `aws_db_instance`, and review every plan for unexpected `destroy` actions.
 
@@ -280,7 +286,8 @@ Do not combine a placeholder `password` with `ignore_changes = [password]` to ha
 
 ```hcl
 resource "aws_db_instance" "main" {
-  identifier = "main"
+  identifier        = "main"
+  storage_encrypted = true
   # ...
 
   manage_master_user_password = true

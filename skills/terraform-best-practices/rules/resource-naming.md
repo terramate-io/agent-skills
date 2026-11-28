@@ -40,21 +40,21 @@ resource "aws_instance" "web_server" {
   # ...
 
   tags = {
-    Name = "prod-web-server-001" # Cloud name: environment-purpose-number
+    Name = "myapp-prod-web-server-001" # Cloud name: project-environment-purpose-instance
   }
 }
 
 resource "aws_s3_bucket" "application_data" {
-  bucket = "acme-prod-application-data-us-east-1" # org-env-purpose-region
+  bucket = "myapp-prod-application-data-us-east-1" # project-environment-purpose-region
 }
 
 resource "aws_lambda_function" "order_processor" {
-  function_name = "prod-order-processor"
+  function_name = "myapp-prod-order-processor"
   # ...
 }
 
 resource "aws_security_group" "web_server" {
-  name        = "prod-web-server"
+  name        = "myapp-prod-web-server"
   description = "Security group for production web servers"
 }
 ```
@@ -64,16 +64,18 @@ Do not repeat the resource type in the Terraform name (`web_server`, not `web_se
 ## Recommended Naming Pattern
 
 ```text
-{org}-{environment}-{purpose}-{region}-{instance}
+{project}-{environment}-{purpose}-{region}-{instance}
 ```
 
 | Component | Examples | Required |
 |-----------|----------|----------|
-| org | acme, myco | Optional |
+| project | myapp, billing | Yes |
 | environment | prod, staging, dev | Yes |
 | purpose | web, api, db, cache | Yes |
 | region | use1, usw2, euw1 | Situational |
 | instance | 001, blue, primary | Situational |
+
+The other rules of this skill use the same prefix, `"${var.project}-${var.environment}"`. For names that must be globally unique, such as S3 bucket names, put an organization prefix in front (`acme-myapp-prod-logs-us-east-1`).
 
 ## Terraform Resource Names
 
@@ -111,7 +113,7 @@ Avoid these names:
 
 ```hcl
 locals {
-  name_prefix = "${var.org}-${var.environment}"
+  name_prefix = "${var.project}-${var.environment}"
 
   common_tags = {
     Environment = var.environment

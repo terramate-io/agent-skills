@@ -47,18 +47,18 @@ Each module should expose outputs that other modules can consume:
 ```hcl
 # Networking module exposes IDs for composition
 output "vpc_id" {
-  value       = aws_vpc.main.id
   description = "VPC ID for use by other modules"
+  value       = aws_vpc.main.id
 }
 
 output "public_subnet_ids" {
-  value       = [for s in aws_subnet.public : s.id]
   description = "Public subnet IDs"
+  value       = [for s in aws_subnet.public : s.id]
 }
 
 output "private_subnet_ids" {
-  value       = [for s in aws_subnet.private : s.id]
   description = "Private subnet IDs"
+  value       = [for s in aws_subnet.private : s.id]
 }
 ```
 
@@ -76,7 +76,7 @@ module "networking" {
 module "eks" {
   source = "./modules/eks"
 
-  cluster_name = "${var.project}-cluster"
+  cluster_name = "${var.project}-${var.environment}"
   vpc_id       = module.networking.vpc_id # Output → Input
   subnet_ids   = module.networking.private_subnet_ids
 }
@@ -84,7 +84,7 @@ module "eks" {
 module "database" {
   source = "./modules/rds"
 
-  identifier = "${var.project}-db"
+  identifier = "${var.project}-${var.environment}"
   vpc_id     = module.networking.vpc_id
   subnet_ids = module.networking.private_subnet_ids
 

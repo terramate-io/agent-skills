@@ -21,22 +21,26 @@ terraform apply -auto-approve
 # - Wrong configurations
 ```
 
+**Problem:** Nothing checks the change before `apply`, so every error is found in the running infrastructure.
+
 ## Correct
 
 ```bash
 # Layered checks, cheapest first
-terraform fmt -check -recursive                   # Formatting
+terraform fmt -check -recursive                    # Formatting
 terraform init -backend=false
-terraform validate                                # Syntax and references
-tflint --init                                     # Install the plugins named in .tflint.hcl
-tflint --recursive --config "$(pwd)/.tflint.hcl"  # Static analysis
-trivy config --exit-code 1 .                      # Misconfiguration scanning
-terraform test                                    # Native tests (Terraform 1.6 or later)
+terraform validate                                 # Syntax and references
+tflint --init                                      # Install the plugins named in .tflint.hcl
+# Static analysis in two passes (see `language-linting`)
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+tflint --config "$(pwd)/.tflint.hcl"
+trivy config --exit-code 1 --tf-vars prod.tfvars . # Misconfiguration scanning
+terraform test                                     # Native tests (Terraform 1.6 or later). Needs no credentials only if every test file uses mock_provider
 
-terraform init                                    # Needs backend access and credentials from here on
-terraform plan -out=tfplan                        # Plan review
+terraform init                                     # Needs backend access and credentials from here on
+terraform plan -var-file=prod.tfvars -out=tfplan   # Plan review
 terraform show -json tfplan > tfplan.json
-conftest test tfplan.json -p policy/              # Policy checks on the plan
+conftest test tfplan.json -p policy/               # Policy checks on the plan
 ```
 
 ## Additional Context
@@ -72,40 +76,24 @@ terraform validate
 
 ### Level 2: Static Analysis
 
-```hcl
-# .tflint.hcl
-plugin "terraform" {
-  enabled = true
-  preset  = "recommended"
-}
-
-plugin "aws" {
-  enabled = true
-  version = "0.50.0"
-  source  = "github.com/terraform-linters/tflint-ruleset-aws"
-}
-
-rule "terraform_naming_convention" {
-  enabled = true
-}
-
-rule "terraform_documented_variables" {
-  enabled = true
-}
-```
+Use the `.tflint.hcl` from `language-linting`. That rule also explains the two passes.
 
 ```bash
 tflint --init
 
-# With --recursive, a config file in the repository root must be passed as an absolute path
-tflint --recursive --config "$(pwd)/.tflint.hcl"
+# Pass 1: every directory. With --recursive, the config file in the repository root must be passed as an absolute path
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+
+# Pass 2: the initialized root module, including the tag rule
+tflint --config "$(pwd)/.tflint.hcl"
 ```
 
 Security scanners check the configuration against built-in rules:
 
 ```bash
-# Trivy: misconfiguration scanning (successor to tfsec)
-trivy config --exit-code 1 .
+# Trivy: misconfiguration scanning (successor to tfsec).
+# --tf-vars passes the variable file of the environment (see `test-policy-as-code`)
+trivy config --exit-code 1 --tf-vars prod.tfvars .
 
 # Checkov: security and compliance checks
 checkov -d .
@@ -119,7 +107,7 @@ Plan tests assert on what Terraform intends to do. They create no resources. A p
 
 ```bash
 # Create the plan and convert it to JSON
-terraform plan -out=tfplan
+terraform plan -var-file=prod.tfvars -out=tfplan
 terraform show -json tfplan > tfplan.json
 
 # Evaluate the policies in policy/
@@ -154,17 +142,19 @@ The `test-policy-as-code` rule has policies for tags and encryption.
 
 #### Native Tests with `terraform test`
 
-`terraform test` runs the `run` blocks of the `*.tftest.hcl` files in the module directory and in its `tests/` directory. It requires Terraform 1.6 or later. OpenTofu 1.6 or later provides the same command as `tofu test`.
+`terraform test` runs the `run` blocks of the `*.tftest.hcl` files in the module directory and in its `tests/` directory. It covers one module directory: tests in `modules/<name>/tests/` run only when the command is started in `modules/<name>`. It requires Terraform 1.6 or later. OpenTofu 1.6 or later provides the same command as `tofu test`.
 
 - A `run` block without a `command` argument executes `command = apply`. With a real provider it creates the resources, and Terraform destroys them at the end of the test file. These runs need credentials and cost what the resources cost.
-- `command = plan` only creates a plan. Nothing is created.
+- Terraform ignores `prevent_destroy` during this cleanup. OpenTofu does not: if a resource of the module has `prevent_destroy = true`, `tofu test` fails the cleanup, leaves all resources of that test file in place, writes their state to `errored_test.tfstate` and still exits 0. With OpenTofu, do not run apply tests with a real provider against a module that sets `prevent_destroy`, or fail the CI job when `errored_test.tfstate` exists after the run.
+- `command = plan` only creates a plan. Nothing is created. With a real provider the plan still needs credentials.
 - `mock_provider` replaces a provider with a mock that needs no credentials and creates nothing. `override_resource`, `override_data` and `override_module` replace single objects. Mocks and overrides require Terraform 1.7 or later, or OpenTofu 1.8 or later.
 - `expect_failures` lists objects (input variables, outputs, resources, data sources, check blocks) whose custom conditions are expected to fail. The run passes only if they do.
 
 ```hcl
 # tests/basic.tftest.hcl
 mock_provider "aws" {
-  # The mocked data source returns generated values, so set the ones the module indexes into
+  # The mocked data source returns generated values, so set the ones the module
+  # indexes into or passes to an argument that the provider validates
   mock_data "aws_availability_zones" {
     defaults = {
       names = ["us-east-1a", "us-east-1b", "us-east-1c"]
@@ -219,6 +209,42 @@ terraform test
 ```
 
 In a `command = plan` run, Terraform leaves the computed attributes of mocked resources unknown, and a condition that reads one fails with `Unknown condition value`. Assert on computed attributes in an apply run. OpenTofu generates the mocked values during plan.
+
+In Terraform 1.11 or later, `override_during = plan` makes the values of `mock_resource` defaults and of `override_resource`, `override_data` and `override_module` blocks available during plan. Set it in the `mock_provider` block or in the override block. OpenTofu rejects the argument with `Unsupported argument`.
+
+```hcl
+mock_provider "aws" {
+  override_during = plan # Terraform only
+
+  mock_resource "aws_s3_bucket" {
+    defaults = {
+      arn = "arn:aws:s3:::example-test-bucket"
+    }
+  }
+}
+```
+
+A mocked provider still runs the provider's argument validation. The generated values are random strings, and computed lists, sets and nested blocks are empty. A plan or apply against the mock then fails with errors such as `"assume_role_policy" contains an invalid JSON policy` or `"iam_instance_profile.0.arn" (zgyj5ybk) is an invalid ARN: arn: invalid prefix`. Set these values with `mock_data` or `mock_resource` defaults, or with `override_data` or `override_resource`:
+
+- the `json` attribute of every `aws_iam_policy_document` data source (a valid JSON policy)
+- every ARN or prefixed ID that is passed to another resource (`arn:aws:...`, `lt-...`)
+- every computed collection that the configuration indexes or checks in a postcondition, for example `master_user_secret` of `aws_db_instance`
+
+```hcl
+mock_provider "aws" {
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+
+  mock_resource "aws_iam_instance_profile" {
+    defaults = {
+      arn = "arn:aws:iam::123456789012:instance-profile/app"
+    }
+  }
+}
+```
 
 ### Level 4: Integration Tests
 
@@ -297,11 +323,13 @@ The test applies a fixture, a small root module that calls the module under test
 ```hcl
 # test/fixtures/vpc/main.tf
 variable "vpc_cidr" {
-  type = string
+  type        = string
+  description = "CIDR block of the test VPC"
 }
 
 variable "environment" {
-  type = string
+  type        = string
+  description = "Environment name used in resource names and tags"
 }
 
 module "vpc" {
@@ -312,11 +340,13 @@ module "vpc" {
 }
 
 output "vpc_id" {
-  value = module.vpc.vpc_id
+  description = "ID of the VPC created by the module under test"
+  value       = module.vpc.vpc_id
 }
 
 output "subnet_ids" {
-  value = module.vpc.subnet_ids
+  description = "IDs of the subnets created by the module under test"
+  value       = module.vpc.subnet_ids
 }
 ```
 
@@ -396,13 +426,23 @@ jobs:
       - name: TFLint
         run: |
           tflint --init
-          tflint --recursive --config "$(pwd)/.tflint.hcl"
+          tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+          tflint --config "$(pwd)/.tflint.hcl"
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      # Runs without credentials only if every test file uses command = plan or mock_provider
+      # Runs without credentials only if every test file uses mock_provider.
+      # command = plan with the real provider still needs credentials.
+      # terraform test covers one module directory: repeat it for every module that has tests.
       - name: Native Tests
-        run: terraform test
+        run: |
+          terraform test
+          for dir in modules/*/; do
+            if [ -d "${dir}tests" ]; then
+              terraform -chdir="$dir" init -backend=false -input=false
+              terraform -chdir="$dir" test
+            fi
+          done
 
   security:
     runs-on: ubuntu-latest
@@ -415,6 +455,7 @@ jobs:
           scan-type: config
           version: v0.76.2 # Trivy release that the action installs
           scan-ref: .
+          tf-vars: prod.tfvars
           exit-code: '1'
 
       - name: Checkov
@@ -447,7 +488,7 @@ jobs:
       - name: Plan
         run: |
           terraform init -input=false
-          terraform plan -input=false -out=tfplan
+          terraform plan -input=false -var-file=prod.tfvars -out=tfplan
           terraform show -json tfplan > tfplan.json
 
       - name: Install Conftest

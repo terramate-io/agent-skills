@@ -132,6 +132,7 @@ The CI run log and the cloud provider audit log are the audit record of an apply
 ```hcl
 # Send CloudTrail to CloudWatch Logs
 resource "aws_cloudtrail" "main" {
+  enable_log_file_validation = true
   # ...
   cloud_watch_logs_group_arn = "${aws_cloudwatch_log_group.cloudtrail.arn}:*"
   cloud_watch_logs_role_arn  = aws_iam_role.cloudtrail.arn
@@ -197,7 +198,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "audit_logs" {
 ### Query Audit Logs
 
 ```bash
-# AWS CloudTrail - find who modified security groups in the last 7 days
+# AWS CloudTrail - find who added security group ingress rules in the last 7 days
 # (GNU date; on macOS use: date -u -v-7d +%Y-%m-%dT%H:%M:%SZ)
 aws cloudtrail lookup-events \
   --lookup-attributes AttributeKey=EventName,AttributeValue=AuthorizeSecurityGroupIngress \
@@ -205,12 +206,16 @@ aws cloudtrail lookup-events \
   --query 'Events[].[EventTime,Username,EventName]' \
   --output table
 
-# Find EC2 changes made through Terraform or OpenTofu (by user agent)
+# Find EC2 changes of the last 7 days that were made through Terraform or OpenTofu
+# (write events only, selected by user agent)
 aws cloudtrail lookup-events \
   --lookup-attributes AttributeKey=EventSource,AttributeValue=ec2.amazonaws.com \
+  --start-time "$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)" \
   --output json \
-  | jq '.Events[] | select((.CloudTrailEvent | fromjson | .userAgent // "") | test("terraform-provider-aws"))'
+  | jq '.Events[] | select((.CloudTrailEvent | fromjson) as $e | $e.readOnly == false and (($e.userAgent // "") | test("terraform-provider-aws")))'
 ```
+
+The first command finds `AuthorizeSecurityGroupIngress` only. Rules are also changed by `RevokeSecurityGroupIngress`, `AuthorizeSecurityGroupEgress`, `RevokeSecurityGroupEgress` and `ModifySecurityGroupRules`: run the lookup once per event name. Without `--start-time`, `lookup-events` pages through all 90 days at two requests per second.
 
 `lookup-events` searches management events of the last 90 days in one Region. For older events, query the trail's S3 bucket with Athena or use CloudTrail Lake.
 

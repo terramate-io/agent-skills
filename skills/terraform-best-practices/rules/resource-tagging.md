@@ -20,7 +20,7 @@ resource "aws_s3_bucket" "data" {
   bucket = "my-data-bucket"
 
   tags = {
-    Name = "data"  # Minimal, inconsistent tagging
+    Name = "data" # Minimal, inconsistent tagging
   }
 }
 ```
@@ -80,7 +80,7 @@ resource "aws_s3_bucket" "data" {
 
 ### Use Default Tags (AWS Provider 3.38+)
 
-`default_tags` applies the standard tags to every resource of the provider that supports `tags`, so resources only declare their own additional tags. Prefer it over `merge()` on every resource. The exception is `aws_autoscaling_group`, which does not receive default tags and needs its own `tag` blocks.
+`default_tags` applies the standard tags to every resource of the provider that supports `tags`, so resources only declare their own additional tags. Prefer it over `merge()` on every resource. The exception is `aws_autoscaling_group`, which does not receive default tags and needs its own `tag` blocks (see `language-dynamic-blocks`).
 
 ```hcl
 provider "aws" {
@@ -200,35 +200,45 @@ resource "aws_config_config_rule" "required_tags" {
 
 ### Validate Tags in CI
 
-Use the `aws_resource_missing_tags` rule of the TFLint AWS ruleset. It reports every taggable AWS resource that lacks one of the listed tags. Tags set through the provider `default_tags` block count as present.
+Use the `aws_resource_missing_tags` rule of the TFLint AWS ruleset. It reports every taggable AWS resource that lacks one of the listed tags. The rule block is part of the `.tflint.hcl` in `language-linting`:
 
 ```hcl
-# .tflint.hcl
-plugin "aws" {
-  enabled = true
-  version = "0.50.0"
-  source  = "github.com/terraform-linters/tflint-ruleset-aws"
-}
-
 rule "aws_resource_missing_tags" {
   enabled = true
   tags    = ["Environment", "Project", "Owner", "CostCenter"]
 }
 ```
 
-```yaml
-# Steps of the lint job in .github/workflows/terraform-lint.yml (see `language-linting`)
-- uses: terraform-linters/setup-tflint@v6
-  with:
-    tflint_version: v0.66.0
+Run the rule in each root module, after `terraform init`, and disable it in the recursive pass over all directories. A reusable module linted on its own has an empty `tags` variable, so the rule reports each of its resources. The commands, the CI workflow, the Makefile and the pre-commit hook arguments are in `language-linting` ("Two TFLint Passes").
 
-- name: Check Required Tags
-  run: |
-    tflint --init
-    tflint --recursive --config "$(pwd)/.tflint.hcl"
+```bash
+# Every directory, without the tag rule
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+
+# Root module with the tag rule
+terraform init -backend=false
+tflint --config "$(pwd)/.tflint.hcl"
 ```
 
-With `--recursive`, TFLint reads `.tflint.hcl` from each directory it visits. Pass the root configuration with an absolute `--config` path, otherwise the rule is not loaded in subdirectories and the step passes without checking tags.
+What the rule counts as present (TFLint 0.66.0, AWS ruleset 0.50.0):
+
+- **Resources of the root module:** the `tags` argument and the provider `default_tags`.
+- **Resources of called modules** (inspected with `call_module_type = "all"`): only the `tags` argument, evaluated with the values of the module call. The provider `default_tags` are not counted. Pass the common tags to every module (`tags = local.common_tags`), otherwise the rule reports the module's resources.
+- **`aws_autoscaling_group`:** only its `tag` blocks. TFLint expands a `dynamic "tag"` block when it knows the value of `for_each`, for example a local map with literal keys, or a module variable that the root module sets from such a map. If the value depends on a variable that has no default, TFLint cannot expand the block and reports the Auto Scaling group although the tags are set at plan time.
+
+For the last case, pass the variable values with `--var-file`, or exclude the resource type from the rule and review its tags by hand:
+
+```bash
+tflint --config "$(pwd)/.tflint.hcl" --var-file=prod.tfvars
+```
+
+```hcl
+rule "aws_resource_missing_tags" {
+  enabled = true
+  tags    = ["Environment", "Project", "Owner", "CostCenter"]
+  exclude = ["aws_autoscaling_group"]
+}
+```
 
 ## References
 

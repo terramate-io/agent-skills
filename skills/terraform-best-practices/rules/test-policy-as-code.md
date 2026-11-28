@@ -30,15 +30,17 @@ resource "aws_vpc_security_group_ingress_rule" "ssh" {
 }
 ```
 
+**Problem:** No automated check compares the change with the organization's rules, so the unencrypted database and the open SSH port pass review and are applied.
+
 ## Correct
 
 ```bash
 # Scan the configuration (no plan and no credentials needed)
-trivy config --exit-code 1 .
+trivy config --exit-code 1 --tf-vars prod.tfvars .
 checkov -d .
 
 # Check the plan against the organization's own policies before apply
-terraform plan -out=tfplan
+terraform plan -var-file=prod.tfvars -out=tfplan
 terraform show -json tfplan > tfplan.json
 conftest test tfplan.json -p policy/
 ```
@@ -138,7 +140,7 @@ tag_keys(after) := {key |
 
 ```bash
 # Generate the plan JSON
-terraform plan -out=tfplan
+terraform plan -var-file=prod.tfvars -out=tfplan
 terraform show -json tfplan > tfplan.json
 
 # Evaluate the policies; exits non-zero when a deny rule matches
@@ -182,8 +184,10 @@ checkov -d .
 
 ```bash
 # Fail on HIGH and CRITICAL findings
-trivy config --severity HIGH,CRITICAL --exit-code 1 .
+trivy config --severity HIGH,CRITICAL --exit-code 1 --tf-vars prod.tfvars .
 ```
+
+`--tf-vars` passes the variable file of the environment. Without it Trivy evaluates the configuration with unset variables and warns: `Variable values were not found in the environment or variable files. Evaluating may not work correctly.`
 
 Accepted findings are listed by ID in `.trivyignore`:
 
@@ -216,6 +220,7 @@ jobs:
           scan-type: config
           version: v0.76.2 # Trivy release that the action installs
           scan-ref: .
+          tf-vars: prod.tfvars
           severity: HIGH,CRITICAL
           exit-code: '1'
 
@@ -249,7 +254,7 @@ jobs:
       - name: Terraform Plan
         run: |
           terraform init -input=false
-          terraform plan -input=false -out=tfplan
+          terraform plan -input=false -var-file=prod.tfvars -out=tfplan
           terraform show -json tfplan > tfplan.json
 
       - name: Install Conftest

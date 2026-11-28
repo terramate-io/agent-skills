@@ -13,7 +13,7 @@ Moving a secret out of the code is only half of the fix. Any value assigned to a
 
 ```hcl
 resource "aws_db_instance" "database" {
-  identifier        = "prod-database"
+  identifier        = "myapp-prod-database"
   engine            = "postgres"
   instance_class    = "db.t3.micro"
   allocated_storage = 20
@@ -24,7 +24,7 @@ resource "aws_db_instance" "database" {
 }
 
 provider "aws" {
-  region     = "us-east-1"
+  region = "us-east-1"
   # NEVER DO THIS
   access_key = "AKIAIOSFODNN7EXAMPLE"
   secret_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
@@ -41,10 +41,11 @@ RDS creates the password, stores it in Secrets Manager and can rotate it. Terraf
 
 ```hcl
 resource "aws_db_instance" "database" {
-  identifier                  = "prod-database"
+  identifier                  = "myapp-prod-database"
   engine                      = "postgres"
   instance_class              = "db.t3.micro"
   allocated_storage           = 20
+  storage_encrypted           = true
   username                    = "dbadmin"
   manage_master_user_password = true
 }
@@ -81,10 +82,11 @@ ephemeral "aws_secretsmanager_secret_version" "db_password" {
 }
 
 resource "aws_db_instance" "database" {
-  identifier          = "prod-database"
+  identifier          = "myapp-prod-database"
   engine              = "postgres"
   instance_class      = "db.t3.micro"
   allocated_storage   = 20
+  storage_encrypted   = true
   username            = "dbadmin"
   password_wo         = ephemeral.aws_secretsmanager_secret_version.db_password.secret_string
   password_wo_version = aws_secretsmanager_secret_version.db_password.secret_string_wo_version
@@ -100,21 +102,24 @@ For a secret that is supplied from outside, for example by the CI system through
 ```hcl
 variable "db_password" {
   type        = string
+  description = "Database password - set via TF_VAR_db_password"
   sensitive   = true
   ephemeral   = true
-  description = "Database password - set via TF_VAR_db_password"
 }
 
 resource "aws_db_instance" "database" {
-  identifier          = "prod-database"
+  identifier          = "myapp-prod-database"
   engine              = "postgres"
   instance_class      = "db.t3.micro"
   allocated_storage   = 20
+  storage_encrypted   = true
   username            = "dbadmin"
   password_wo         = var.db_password
   password_wo_version = 1
 }
 ```
+
+An ephemeral variable is not saved in a plan file. Set it for `terraform plan -out=tfplan` and again, with the same value, for `terraform apply tfplan`. Otherwise the apply fails with `No value for required variable`. In a pipeline that plans and applies in separate jobs, such as the workflows in `org-change-workflow`, pass the secret to both jobs.
 
 **Fallback: Versions Without Write-Only Arguments**
 
@@ -123,15 +128,16 @@ With older Terraform or OpenTofu versions, or a resource that has no write-only 
 ```hcl
 variable "db_password" {
   type        = string
-  sensitive   = true
   description = "Database password - set via TF_VAR_db_password"
+  sensitive   = true
 }
 
 resource "aws_db_instance" "database" {
-  identifier        = "prod-database"
+  identifier        = "myapp-prod-database"
   engine            = "postgres"
   instance_class    = "db.t3.micro"
   allocated_storage = 20
+  storage_encrypted = true
   username          = "dbadmin"
   password          = var.db_password # stored in state in clear text
 }

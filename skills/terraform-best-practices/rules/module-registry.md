@@ -56,7 +56,7 @@ module "vpc" {
   public_subnets  = ["10.0.101.0/24", "10.0.102.0/24", "10.0.103.0/24"]
 
   enable_nat_gateway = true
-  single_nat_gateway = var.environment != "prod"
+  single_nat_gateway = var.single_nat_gateway # true in dev.tfvars, false in prod.tfvars
 
   tags = local.common_tags
 }

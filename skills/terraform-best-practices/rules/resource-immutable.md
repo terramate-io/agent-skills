@@ -88,6 +88,10 @@ resource "aws_launch_template" "web" {
   image_id      = data.aws_ami.web.id
   instance_type = "t3.micro"
 
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
+
   # No provisioners - image is already configured
 }
 
@@ -170,12 +174,20 @@ resource "aws_launch_template" "blue" {
   name_prefix = "blue-"
   image_id    = var.blue_ami_id
   # ...
+
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
 }
 
 resource "aws_launch_template" "green" {
   name_prefix = "green-"
   image_id    = var.green_ami_id
   # ...
+
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
 }
 
 resource "aws_lb_target_group" "blue" {
@@ -232,7 +244,8 @@ Some resources are inherently stateful:
 ```hcl
 # Databases - protect and modify in place, do not replace
 resource "aws_db_instance" "main" {
-  identifier = "mydb"
+  identifier        = "mydb"
+  storage_encrypted = true
   # ...
 
   # RDS stores and rotates the master password in Secrets Manager,

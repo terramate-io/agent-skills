@@ -104,6 +104,7 @@ resource "aws_db_instance" "main" {
   engine            = "postgres"
   instance_class    = "db.t4g.micro"
   allocated_storage = 20
+  storage_encrypted = true
   username          = "app"
   # ...
 
@@ -115,6 +116,8 @@ resource "aws_db_instance" "main" {
 An ephemeral variable can only be referenced where its value is not persisted: write-only arguments, `provider` blocks, `ephemeral` resource blocks, provisioner and connection blocks, and other ephemeral variables, locals, and outputs. Assigning it to an ordinary resource argument fails with "Invalid use of ephemeral value" (OpenTofu: "Ephemeral value used in non-ephemeral context").
 
 Because the write-only value is not stored, Terraform cannot detect that it changed. The provider sends the value again only when the matching `_wo_version` argument changes.
+
+An ephemeral variable is not saved in a plan file. Set it for `terraform plan -out=tfplan` and again, with the same value, for `terraform apply tfplan`. Otherwise the apply fails with `No value for required variable`. In a pipeline that plans and applies in separate jobs, such as the workflows in `org-change-workflow`, pass the secret to both jobs.
 
 When the database only needs a password that nobody has to supply, let RDS create and rotate it with `manage_master_user_password = true`.
 
@@ -150,6 +153,7 @@ resource "aws_db_instance" "main" {
   engine            = "postgres"
   instance_class    = "db.t4g.micro"
   allocated_storage = 20
+  storage_encrypted = true
   username          = "app"
   # ...
 
