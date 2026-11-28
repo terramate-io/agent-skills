@@ -114,7 +114,7 @@ Permissions:
 - Without Terramate Cloud, `id-token: write` and `contents: read` are enough, plus `pull-requests: write` in the preview workflow if it posts the plan as a comment
 
 Conventions:
-- Commit a `.gitignore` that covers everything the pipeline creates: `.terraform/`, `*.tfplan` and `*.otplan`. Commit `.terraform.lock.hcl`. `terramate run` refuses to start with `repository has untracked files` when a previous step left untracked files behind, and untracked files also mark their stack as changed. Do not work around this with `--disable-safeguards`.
+- Commit a `.gitignore` that covers everything the pipeline creates: `.terraform/`, `*.tfplan` and `*.otplan`. Commit `.terraform.lock.hcl`. `terramate run` refuses to start with `repository has untracked files` when a previous step left untracked files behind, and untracked files also mark their stack as changed. Do not work around this with `--disable-safeguards`. The only safeguard the workflows disable is `git-out-of-sync` in the deployment workflow, see `cicd-deployment-workflows`.
 - Set `terraform_wrapper: false` on `hashicorp/setup-terraform@v4` and `tofu_wrapper: false` on `opentofu/setup-opentofu@v2`.
 - Pass `GITHUB_TOKEN: ${{ github.token }}` as `env` to every step that uses `--sync-preview`, `--sync-deployment` or `--sync-drift-status`.
 - Run `terraform init` with `--parallel 1`, as the blueprints do. Validate, plan and apply can use a higher value.

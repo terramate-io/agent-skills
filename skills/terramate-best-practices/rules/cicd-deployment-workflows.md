@@ -89,6 +89,7 @@ jobs:
           terramate run \
             --parallel 1 \
             --changed \
+            --disable-safeguards=git-out-of-sync \
             -- \
             terraform init
 
@@ -98,6 +99,7 @@ jobs:
           terramate run \
             --parallel 5 \
             --changed \
+            --disable-safeguards=git-out-of-sync \
             -- \
             terraform plan -lock-timeout=5m -out out.tfplan
 
@@ -108,6 +110,7 @@ jobs:
           terramate run \
             --parallel 5 \
             --changed \
+            --disable-safeguards=git-out-of-sync \
             --sync-deployment \
             --terraform-plan-file=out.tfplan \
             -- \
@@ -121,6 +124,7 @@ jobs:
           terramate run \
             --parallel 5 \
             --changed \
+            --disable-safeguards=git-out-of-sync \
             --continue-on-error \
             --sync-drift-status \
             --terraform-plan-file=drift.tfplan \
@@ -133,7 +137,7 @@ jobs:
 **Benefits:**
 - Only stacks changed by the merge are deployed. On `main`, changes are computed against the previous commit
 - The applied plan file is the one synchronized, so Terramate Cloud shows the exact resource changes
-- Deployments never overlap, and `queue: max` keeps up to 100 pending deployments instead of cancelling them
+- Deployments never overlap. `queue: max` keeps up to 100 pending deployments instead of cancelling them, and each one deploys its own commit in merge order
 - The drift check runs even when the apply failed and records what was actually applied
 - A failed deployment raises an alert for the pull request author and approvers
 
@@ -161,7 +165,7 @@ Guidance:
 - Deploy on merge to `main`. Review happens in the pull request through the preview workflow, see `cicd-preview-workflows`.
 - Set `cancel-in-progress: false` for deployments. Cancelling a running apply can leave a stack partially applied.
 - Set `queue: max`. Without it GitHub keeps only one pending run per concurrency group and cancels older pending deployments without a trace. Older GitHub Enterprise Server versions do not know the key, and actionlint 1.7 reports it as unexpected.
-- A run is pinned to the commit that triggered it. If a newer commit reaches `main` before or while it runs, every later `terramate run` step stops with `current HEAD is out-of-date with the remote base branch`, and the stacks of that run are not applied. Each run only deploys the stacks changed by its own commit, so a later run does not pick them up. Prevent this by serializing merges, for example with a merge queue. Where that is not possible, add `--disable-safeguards=git-out-of-sync` to the init, plan, apply and drift steps of the deployment workflow only, so that each queued run deploys its own commit in order. Redeploy stacks of a stopped run with `terramate trigger`.
+- A run is pinned to the commit that triggered it. When a newer commit reaches `main` before or while it runs, `terramate run` would stop with `current HEAD is out-of-date with the remote base branch`, and the stacks of that run would never be applied, because each run only deploys the stacks changed by its own commit. The deployment workflow therefore passes `--disable-safeguards=git-out-of-sync` to its init, plan, apply and drift steps. This is safe here because the concurrency group runs deployments one at a time in merge order. Disable only this safeguard and only in this workflow. The preview workflow keeps it, so a pull request branch must contain the latest `main`.
 - Do not run `git fetch` or `git pull` before the list step. If `origin/main` is ahead of the checked-out commit, `terramate list --changed` returns nothing and all guarded steps are skipped without an error.
 - On `main`, changes are computed against `HEAD^`. Use squash or merge commits so that one merge is one commit on `main`. If a push can contain several commits, pass `--git-change-base ${{ github.event.before }}` to the list, init, plan, apply and drift steps.
 - Synchronize deployments to every environment, so history and failure notifications are complete.
