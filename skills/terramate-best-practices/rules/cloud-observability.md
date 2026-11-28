@@ -78,7 +78,7 @@ Status filter values:
 | `--deployment-status` | `ok`, `pending`, `running`, `failed`, `canceled`, `healthy`, `unhealthy` |
 | `--drift-status` | `ok`, `unknown`, `drifted`, `failed`, `running`, `healthy`, `unhealthy` |
 
-`unhealthy` matches any undesirable state. The filters are available on `terramate list`, `terramate run`, `terramate script run` and `terramate trigger`, and they need a Terramate Cloud credential.
+`unhealthy` matches any undesirable state. The filters are available on `terramate list`, `terramate run`, `terramate script run`, `terramate trigger` and the `terramate debug show` commands, and they need a Terramate Cloud credential.
 
 Wrap synchronized commands in a script so local and CI runs sync the same way. Scripts require `terramate.config.experiments = ["scripts"]`:
 

@@ -87,7 +87,7 @@ Rules:
 - Parent stacks always run before their child stacks. Do not repeat that with `after`.
 - `after` and `before` only define order. They do not add stacks to the selection.
 - `wants` and `wanted_by` only add stacks to the selection. They do not define order. Treat them as a last resort because they widen every run.
-- `watch` takes file paths, not directories or globs.
+- `watch` takes file paths. A directory is an error. A glob or a path that does not exist is accepted without a message and never matches.
 
 ```bash
 terramate create stacks/prod/eks --after "tag:prod:networking" --tags aws,prod,kubernetes

@@ -34,6 +34,8 @@ terramate {
 }
 ```
 
+`experiments` can be set only once in the project. List all experiments in one attribute, for example `experiments = ["scripts", "tmgen"]`.
+
 ```hcl
 # scripts.tm.hcl
 globals {

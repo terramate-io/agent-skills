@@ -144,7 +144,7 @@ environment {
 Structure:
 - Use one bundle per directory. `define bundle metadata` requires `class`, `version` and `name`.
 - `alias`, `input`, `lets`, `scaffolding`, `environments` and `export` go inside `define bundle { }`. The label forms `define bundle lets { }`, `define bundle scaffolding { }` and `define bundle export "<name>" { }` are equivalent, which allows splitting a large bundle across files such as `inputs.tm.hcl` and `lets.tm.hcl`.
-- Available values are `bundle.input.<name>.value`, `bundle.let.<name>`, `bundle.class`, `bundle.uuid` and, when environments are used, `bundle.environment.id` and `bundle.environment.name`. `bundle.uuid` is `null` when the instance sets no `uuid`.
+- Available values are `bundle.input.<name>.value`, `bundle.let.<name>`, `bundle.class`, `bundle.uuid`, `bundle.file.path.absolute|relative|basename` (the instance file) and `bundle.environment.available`. When the instance has environments, `bundle.environment.id`, `.name`, `.description` and `.promote_from` are set as well. `bundle.alias` and `bundle.export` cannot be read inside the definition. `bundle.uuid` is `null` when the instance sets no `uuid`.
 - `lets` requires Terramate 0.17.1 or later. Inside the `lets` block refer to a sibling value as `let.<name>`.
 
 Inputs:
@@ -177,7 +177,7 @@ define bundle {
 - `type = bundle("<class>")` requires Terramate 0.17.0 or later, and `list(bundle("<class>"))` requires 0.17.3 or later. The instance supplies the alias of the referenced instance.
 - Read the referenced instance as `bundle.input.queue.value.alias`, `bundle.input.queue.value.input.<name>.value` and `bundle.input.queue.value.export.<name>.value`.
 - A reference is resolved inside the same environment. The referenced instance must exist in every environment of the referencing instance, otherwise generation fails with `could not be resolved - either missing, or circular dependency`.
-- Prefer a typed input over a `tm_bundle("<class>", "<alias>")` lookup, because the dependency is then explicit. Use `tm_bundles("<class>")` to list the instances of a class in the current environment. `tm_bundle` returns `null` when nothing matches, so guard it with `tm_try`.
+- Prefer a typed input over a `tm_bundle("<class>", "<alias>")` lookup, because the dependency is then explicit. Inside a bundle definition only `tm_bundle` is available, and a lookup that matches nothing fails with `could not be resolved - either missing, or circular dependency`. In `generate_hcl`, `generate_file` and component code `tm_bundle` returns `null` when nothing matches and `tm_bundles("<class>")` lists the instances of a class. Wrap either lookup in `tm_try`. In a generate block outside a component there is no current environment, so pass the environment id as third argument: `tm_bundle("<class>", "<alias>", "dev")`.
 
 Environments:
 - A bundle accepts environments only when it declares `environments { required = true }`. Every instance of such a bundle must then list at least one environment, otherwise generation fails with `requires an environment but none was specified`. Without the block, or with `required = false`, an instance that sets environments fails with `does not support environments`.

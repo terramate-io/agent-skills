@@ -12,7 +12,7 @@ Backend, version and other boilerplate Terraform configuration is identical in e
 ```hcl
 # stacks/prod/vpc/backend.tf (hand-written, copied into every stack)
 terraform {
-  required_version = "~> 1.10"
+  required_version = "~> 1.11"
 
   backend "s3" {
     bucket = "acme-terraform-state"
@@ -42,7 +42,7 @@ terraform {
 ```hcl
 # config.tm.hcl (project root)
 globals "terraform" {
-  version = "~> 1.10"
+  version = "~> 1.11"
 }
 
 globals "terraform" "backend" {
@@ -89,7 +89,7 @@ Result for the stack with `id = "3271f37c-0e08-4b59-b205-0ee61082ff26"`:
 // TERRAMATE: GENERATED AUTOMATICALLY DO NOT EDIT
 
 terraform {
-  required_version = "~> 1.10"
+  required_version = "~> 1.11"
   backend "s3" {
     bucket       = "acme-terraform-state"
     encrypt      = true

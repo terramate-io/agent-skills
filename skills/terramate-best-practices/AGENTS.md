@@ -223,6 +223,8 @@ terramate {
 }
 ```
 
+`experiments` can be set only once in the project. List all experiments in one attribute, for example `experiments = ["scripts", "tmgen"]`.
+
 ```hcl
 # stacks/prod/vpc/main.tf.tmgen
 module "vpc" {
@@ -292,6 +294,8 @@ terramate {
   }
 }
 ```
+
+`experiments` can be set only once in the project. List all experiments in one attribute, for example `experiments = ["scripts", "tmgen"]`.
 
 ```hcl
 # scripts.tm.hcl
@@ -600,7 +604,7 @@ environment {
 Structure:
 - Use one bundle per directory. `define bundle metadata` requires `class`, `version` and `name`.
 - `alias`, `input`, `lets`, `scaffolding`, `environments` and `export` go inside `define bundle { }`. The label forms `define bundle lets { }`, `define bundle scaffolding { }` and `define bundle export "<name>" { }` are equivalent, which allows splitting a large bundle across files such as `inputs.tm.hcl` and `lets.tm.hcl`.
-- Available values are `bundle.input.<name>.value`, `bundle.let.<name>`, `bundle.class`, `bundle.uuid` and, when environments are used, `bundle.environment.id` and `bundle.environment.name`. `bundle.uuid` is `null` when the instance sets no `uuid`.
+- Available values are `bundle.input.<name>.value`, `bundle.let.<name>`, `bundle.class`, `bundle.uuid`, `bundle.file.path.absolute|relative|basename` (the instance file) and `bundle.environment.available`. When the instance has environments, `bundle.environment.id`, `.name`, `.description` and `.promote_from` are set as well. `bundle.alias` and `bundle.export` cannot be read inside the definition. `bundle.uuid` is `null` when the instance sets no `uuid`.
 - `lets` requires Terramate 0.17.1 or later. Inside the `lets` block refer to a sibling value as `let.<name>`.
 
 Inputs:
@@ -633,7 +637,7 @@ define bundle {
 - `type = bundle("<class>")` requires Terramate 0.17.0 or later, and `list(bundle("<class>"))` requires 0.17.3 or later. The instance supplies the alias of the referenced instance.
 - Read the referenced instance as `bundle.input.queue.value.alias`, `bundle.input.queue.value.input.<name>.value` and `bundle.input.queue.value.export.<name>.value`.
 - A reference is resolved inside the same environment. The referenced instance must exist in every environment of the referencing instance, otherwise generation fails with `could not be resolved - either missing, or circular dependency`.
-- Prefer a typed input over a `tm_bundle("<class>", "<alias>")` lookup, because the dependency is then explicit. Use `tm_bundles("<class>")` to list the instances of a class in the current environment. `tm_bundle` returns `null` when nothing matches, so guard it with `tm_try`.
+- Prefer a typed input over a `tm_bundle("<class>", "<alias>")` lookup, because the dependency is then explicit. Inside a bundle definition only `tm_bundle` is available, and a lookup that matches nothing fails with `could not be resolved - either missing, or circular dependency`. In `generate_hcl`, `generate_file` and component code `tm_bundle` returns `null` when nothing matches and `tm_bundles("<class>")` lists the instances of a class. Wrap either lookup in `tm_try`. In a generate block outside a component there is no current environment, so pass the environment id as third argument: `tm_bundle("<class>", "<alias>", "dev")`.
 
 Environments:
 - A bundle accepts environments only when it declares `environments { required = true }`. Every instance of such a bundle must then list at least one environment, otherwise generation fails with `requires an environment but none was specified`. Without the block, or with `required = false`, an instance that sets environments fails with `does not support environments`.
@@ -795,7 +799,7 @@ module "s3_bucket" {
 
 **Benefits:**
 - Module wiring, versions and defaults live in one reviewed definition
-- Inputs are typed, so a wrong value fails at `terramate generate`, before any plan
+- Inputs are typed, so a value of the wrong type fails at `terramate generate`, before any plan
 - Bundles compose the component without knowing its internals
 - Upgrading every consumer is one change to the component plus `terramate generate`
 
@@ -805,7 +809,7 @@ Metadata and inputs:
 - `class`, `version` and `name` are required in `define component metadata`. `description` and `technologies` are optional.
 - An input without `default` is required. A missing value fails generation with `input 'name' is neither provided, nor has a default`.
 - Read values as `component.input.<name>.value`. Keep component code dependent on its own inputs only, and let the bundle pass values through the `inputs` of its `component` block. A component that reads `bundle.*` breaks silently outside a bundle: the expression is copied unevaluated into the generated file (`bucket = bundle.uuid`) and only Terraform reports the error.
-- Supported types are `string`, `number`, `bool`, `any`, `list(<type>)`, `set(<type>)`, `map(<type>)`, `tuple(<type>, ...)` and `object`. `list` and `map` need an element type. The Terraform form `object({ fifo = bool })` is rejected. Describe object fields with `attribute` blocks instead:
+- The common types are `string`, `number`, `bool`, `any`, `list(<type>)`, `set(<type>)`, `map(<type>)`, `tuple(<type>, ...)` and `object`. `any_of(<type>, <type>, ...)` accepts one of several types, and bundle inputs also accept `bundle("<class>")` (see `catalyst-bundles`). `list`, `set`, `map` and `tuple` need their element types. The Terraform form `object({ fifo = bool })` is rejected. Describe object fields with `attribute` blocks instead:
 
 ```hcl
 # components/example.com/aws-sns-topic/v1/inputs.tm.hcl
@@ -823,9 +827,11 @@ define component {
 }
 ```
 
+An `attribute` block accepts `type`, `description`, `default` and `required`. Attributes are optional unless `required = true`. A value supplied for an object input replaces the input's `default` as a whole and is not merged with it. Give every attribute either `required = true` or its own `default`. Otherwise an instance that sets only some attributes generates an incomplete object, and the error only appears in Terraform.
+
 Component code:
 - Every `generate_hcl` and `generate_file` block in the component directory is rendered into the consuming stack.
-- For a Terraform module in the same repository, wrap the path in `tm_source()`. `source = tm_source(".")` in `/modules/sns-topic` becomes `../../../../modules/sns-topic` in the stack `/stacks/prod/sns/alerts`. Registry and git sources need no wrapper.
+- For a Terraform module in the same repository, wrap the path in `tm_source()`. `source = tm_source(".")` in `/modules/sns-topic` becomes `../../../../modules/sns-topic` in the stack `/stacks/prod/sns/alerts`. The argument is a path from the repository root (`tm_source("/modules/sns-topic")`) or relative to the component directory, so the component does not have to live next to the module. Registry and git sources need no wrapper.
 
 Sources:
 - Use a path from the repository root (`/components/example.com/aws-s3-bucket/v1`) or a remote source such as `github.com/acme/infra-catalog//components/aws-s3-bucket/v1?ref=v1.2.0`.
@@ -840,7 +846,7 @@ terramate component create modules/sns-topic
 ```
 
 - The command needs a git remote named `origin`.
-- Review the result before use. Set `class` to a namespaced, versioned value, rename the generated `module "name"` label, replace the generated `source` (`//modules/...`) with `tm_source(".")` or a pinned remote source, and rewrite every `object({...})`, `optional(...)` or other Terraform-only type to `object` plus `attribute` blocks. `terramate generate` rejects the generated component only when an input has a Terraform-only type. With simple types it succeeds and writes `source = "//modules/..."` into the stack, which Terraform cannot resolve, so do not treat a passing generate as proof that the component is ready.
+- Review the result before use. Set `class` to a namespaced, versioned value, rename the generated `module "name"` label, replace the generated `source` with `tm_source(".")` or a pinned remote source, and rewrite every `object({...})`, `optional(...)` or other Terraform-only type to `object` plus `attribute` blocks. `terramate generate` rejects the generated component only when an input has a Terraform-only type. The command derives `source` from the `origin` remote as `<host>/<org>/<repo>//<module path>` without `?ref=`, for example `github.com/acme/infra//modules/sns-topic`. With simple types generation succeeds and writes that unpinned source into the stack, which then uses the remote default branch instead of the module next to the component. Do not treat a passing generate as proof that the component is ready.
 
 ## References
 
@@ -1154,8 +1160,9 @@ terramate run --parallel 5 --changed --sync-deployment --terraform-plan-file=out
 Guidance:
 - Deploy on merge to `main`. Review happens in the pull request through the preview workflow, see `cicd-preview-workflows`.
 - Set `cancel-in-progress: false` for deployments. Cancelling a running apply can leave a stack partially applied.
-- Set `queue: max`. Without it GitHub keeps only one pending run per concurrency group and cancels older pending deployments without a trace. Older GitHub Enterprise Server versions and some linters do not know the key.
+- Set `queue: max`. Without it GitHub keeps only one pending run per concurrency group and cancels older pending deployments without a trace. Older GitHub Enterprise Server versions do not know the key, and actionlint 1.7 reports it as unexpected.
 - A run is pinned to the commit that triggered it. If a newer commit reaches `main` before or while it runs, every later `terramate run` step stops with `current HEAD is out-of-date with the remote base branch`, and the stacks of that run are not applied. Each run only deploys the stacks changed by its own commit, so a later run does not pick them up. Prevent this by serializing merges, for example with a merge queue. Where that is not possible, add `--disable-safeguards=git-out-of-sync` to the init, plan, apply and drift steps of the deployment workflow only, so that each queued run deploys its own commit in order. Redeploy stacks of a stopped run with `terramate trigger`.
+- Do not run `git fetch` or `git pull` before the list step. If `origin/main` is ahead of the checked-out commit, `terramate list --changed` returns nothing and all guarded steps are skipped without an error.
 - On `main`, changes are computed against `HEAD^`. Use squash or merge commits so that one merge is one commit on `main`. If a push can contain several commits, pass `--git-change-base ${{ github.event.before }}` to the list, init, plan, apply and drift steps.
 - Synchronize deployments to every environment, so history and failure notifications are complete.
 - To redeploy a stack whose deployment failed, mark it as changed with `terramate trigger <stack-path>` or `terramate trigger --status=failed`, commit the trigger file and merge it.
@@ -1635,7 +1642,7 @@ Other notes:
 - `generate_file` writes the content as is. It adds no "generated" header, so add one yourself in formats that support comments.
 - Without a header Terramate cannot recognise these files later. When you delete a `generate_file` block its files stay behind. Set `condition = false` first, run `terramate generate` to remove them, then delete the block.
 - A root-context label must not point into a stack directory. Use a stack-context block for files inside stacks.
-- In stack context `generate_file` supports the same `stack_filter`, `inherit` and `assert` options as `generate_hcl`. In root context `stack_filter` and `inherit` are schema errors. `assert` works in both.
+- In stack context `generate_file` supports the same `stack_filter`, `inherit` and `assert` options as `generate_hcl`. In root context `stack_filter` and `inherit` are schema errors. Do not use `assert` in a root-context block: it is accepted, but a failed assertion does not stop generation and an empty file is written. Validate in a stack-context block or a top-level `assert` instead.
 - Use `generate_hcl` for Terraform and other HCL files. It formats the output and keeps Terraform expressions intact.
 - Commit generated files, and never edit them by hand. `terramate generate` overwrites them.
 
@@ -1665,7 +1672,7 @@ Backend, version and other boilerplate Terraform configuration is identical in e
 ```hcl
 # stacks/prod/vpc/backend.tf (hand-written, copied into every stack)
 terraform {
-  required_version = "~> 1.10"
+  required_version = "~> 1.11"
 
   backend "s3" {
     bucket = "acme-terraform-state"
@@ -1695,7 +1702,7 @@ terraform {
 ```hcl
 # config.tm.hcl (project root)
 globals "terraform" {
-  version = "~> 1.10"
+  version = "~> 1.11"
 }
 
 globals "terraform" "backend" {
@@ -1742,7 +1749,7 @@ Result for the stack with `id = "3271f37c-0e08-4b59-b205-0ee61082ff26"`:
 // TERRAMATE: GENERATED AUTOMATICALLY DO NOT EDIT
 
 terraform {
-  required_version = "~> 1.10"
+  required_version = "~> 1.11"
   backend "s3" {
     bucket       = "acme-terraform-state"
     encrypt      = true
@@ -2178,7 +2185,7 @@ globals {
 }
 ```
 
-Any later access to `global.region` in that subtree fails as if it was never defined. Use `tm_try(global.region, "default")` where a global is optional.
+Any later access to `global.region` in that subtree fails as if it was never defined. Use `tm_try(global.region, "default")` where a global is optional. In this project the root `_locals.tf` block reads `global.region`, so it must use `tm_try` before a stack unsets it.
 
 Inspect the evaluated result per stack:
 
@@ -2595,7 +2602,7 @@ stacks/prod/vpc - stack changed because "../../../modules/vpc" changed because m
 
 ### Base reference
 
-Changes are computed with `git diff` against a base ref. On a feature branch the default is the remote default branch (`origin/main`). On the default branch it is `HEAD^`, which compares against the previous commit and fits merge commits created by pull requests. With Terramate 0.15.5 or later, a branch that is behind the default branch is compared against the `git merge-base` instead of the tip of the default branch. A `run` on such a branch is still stopped by the `git-out-of-sync` safeguard unless that safeguard is disabled.
+Changes are computed with `git diff` against a base ref. On a feature branch the default is the remote default branch (`origin/main`). On the default branch it is `HEAD^` when HEAD is the same commit as the local `origin/main` ref, which is the case in a CI checkout of a push to `main` and fits merge commits created by pull requests. When the two differ, the base is `git merge-base HEAD origin/main`: on a `main` with unpushed commits all of them count as changed, and a `main` that is behind `origin/main` selects nothing. With Terramate 0.15.5 or later, a branch that is behind the default branch is compared against the `git merge-base` instead of the tip of the default branch. A `run` on such a branch is still stopped by the `git-out-of-sync` safeguard unless that safeguard is disabled.
 
 Override the base with `-B`/`--git-change-base` when the defaults do not fit, for example after a rebase or squash merge of several commits:
 
@@ -2759,7 +2766,7 @@ stack {
 }
 ```
 
-`terramate run -C stacks/prod/dns` also runs `prod-vpc`. `terramate run -C stacks/prod/rds` also runs `prod-dns`, and through it `prod-vpc`. Forced execution widens every run, including `--changed` runs, and increases the blast radius. Ordering with `after` is sufficient in most cases. Consider merging stacks that always have to run together.
+`terramate run -C stacks/prod/dns` also runs `prod-vpc` and every stack nested below it, because a path selects all stacks under that directory. `terramate run -C stacks/prod/rds` also runs `prod-dns`, and through it `prod-vpc`. Forced execution widens every run, including `--changed` runs, and increases the blast radius. Ordering with `after` is sufficient in most cases. Consider merging stacks that always have to run together.
 
 ### Data dependencies and the selection flags
 
@@ -2785,10 +2792,27 @@ They ignore `after`, `before`, `wants`, `wanted_by` and Terragrunt `dependencies
 
 Only one `--only-*` flag can be used per command. `--include-output-dependencies` and `--only-output-dependencies` are deprecated in favor of these flags.
 
+Outputs sharing requires the `outputs-sharing` experiment, a `sharing_backend` block visible to both stacks, an `output` block in the producing stack and an `input` block in the consuming stack. `terramate generate` then writes the `filename` of the sharing backend into both stacks, with an `output` in the producer and a `variable` in the consumer. `experiments` can be set only once in the project, so add `"outputs-sharing"` to the existing list.
+
+```hcl
+# sharing.tm.hcl (project root)
+sharing_backend "default" {
+  type     = terraform
+  filename = "_sharing_generated.tf"
+  command  = ["terraform", "output", "-json"]
+}
+```
+
+```hcl
+# stacks/prod/vpc/outputs.tm.hcl
+output "vpc_id" {
+  backend = "default"
+  value   = module.vpc.vpc_id
+}
+```
+
 ```hcl
 # stacks/prod/eks/inputs.tm.hcl
-# Outputs sharing requires experiments = ["outputs-sharing"], a sharing_backend "default"
-# block visible to both stacks, and a matching output "vpc_id" block in prod-vpc.
 input "vpc_id" {
   backend       = "default"
   from_stack_id = "prod-vpc"
@@ -3130,7 +3154,7 @@ Rules:
 - Parent stacks always run before their child stacks. Do not repeat that with `after`.
 - `after` and `before` only define order. They do not add stacks to the selection.
 - `wants` and `wanted_by` only add stacks to the selection. They do not define order. Treat them as a last resort because they widen every run.
-- `watch` takes file paths, not directories or globs.
+- `watch` takes file paths. A directory is an error. A glob or a path that does not exist is accepted without a message and never matches.
 
 ```bash
 terramate create stacks/prod/eks --after "tag:prod:networking" --tags aws,prod,kubernetes
@@ -3360,7 +3384,7 @@ stacks/prod/eks
 - Each stack has its own state, so plans are short and failures stay contained
 - Directories like `stacks/prod` carry configuration that all stacks below inherit
 - Nesting gives ordering for free: `vpc` runs before `vpc/subnets`
-- `terramate -C stacks/prod list` scopes any command to a subtree
+- `terramate -C stacks/prod list` scopes any command to a subtree. With `-C`, `list` prints paths relative to that directory
 - Sibling stacks without ordering between them can run in parallel
 
 ## Additional Context
@@ -3746,7 +3770,7 @@ Status filter values:
 | `--deployment-status` | `ok`, `pending`, `running`, `failed`, `canceled`, `healthy`, `unhealthy` |
 | `--drift-status` | `ok`, `unknown`, `drifted`, `failed`, `running`, `healthy`, `unhealthy` |
 
-`unhealthy` matches any undesirable state. The filters are available on `terramate list`, `terramate run`, `terramate script run` and `terramate trigger`, and they need a Terramate Cloud credential.
+`unhealthy` matches any undesirable state. The filters are available on `terramate list`, `terramate run`, `terramate script run`, `terramate trigger` and the `terramate debug show` commands, and they need a Terramate Cloud credential.
 
 Wrap synchronized commands in a script so local and CI runs sync the same way. Scripts require `terramate.config.experiments = ["scripts"]`:
 

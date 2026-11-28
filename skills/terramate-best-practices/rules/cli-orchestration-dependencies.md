@@ -103,7 +103,7 @@ stack {
 }
 ```
 
-`terramate run -C stacks/prod/dns` also runs `prod-vpc`. `terramate run -C stacks/prod/rds` also runs `prod-dns`, and through it `prod-vpc`. Forced execution widens every run, including `--changed` runs, and increases the blast radius. Ordering with `after` is sufficient in most cases. Consider merging stacks that always have to run together.
+`terramate run -C stacks/prod/dns` also runs `prod-vpc` and every stack nested below it, because a path selects all stacks under that directory. `terramate run -C stacks/prod/rds` also runs `prod-dns`, and through it `prod-vpc`. Forced execution widens every run, including `--changed` runs, and increases the blast radius. Ordering with `after` is sufficient in most cases. Consider merging stacks that always have to run together.
 
 ### Data dependencies and the selection flags
 
@@ -129,10 +129,27 @@ They ignore `after`, `before`, `wants`, `wanted_by` and Terragrunt `dependencies
 
 Only one `--only-*` flag can be used per command. `--include-output-dependencies` and `--only-output-dependencies` are deprecated in favor of these flags.
 
+Outputs sharing requires the `outputs-sharing` experiment, a `sharing_backend` block visible to both stacks, an `output` block in the producing stack and an `input` block in the consuming stack. `terramate generate` then writes the `filename` of the sharing backend into both stacks, with an `output` in the producer and a `variable` in the consumer. `experiments` can be set only once in the project, so add `"outputs-sharing"` to the existing list.
+
+```hcl
+# sharing.tm.hcl (project root)
+sharing_backend "default" {
+  type     = terraform
+  filename = "_sharing_generated.tf"
+  command  = ["terraform", "output", "-json"]
+}
+```
+
+```hcl
+# stacks/prod/vpc/outputs.tm.hcl
+output "vpc_id" {
+  backend = "default"
+  value   = module.vpc.vpc_id
+}
+```
+
 ```hcl
 # stacks/prod/eks/inputs.tm.hcl
-# Outputs sharing requires experiments = ["outputs-sharing"], a sharing_backend "default"
-# block visible to both stacks, and a matching output "vpc_id" block in prod-vpc.
 input "vpc_id" {
   backend       = "default"
   from_stack_id = "prod-vpc"

@@ -132,7 +132,7 @@ globals {
 }
 ```
 
-Any later access to `global.region` in that subtree fails as if it was never defined. Use `tm_try(global.region, "default")` where a global is optional.
+Any later access to `global.region` in that subtree fails as if it was never defined. Use `tm_try(global.region, "default")` where a global is optional. In this project the root `_locals.tf` block reads `global.region`, so it must use `tm_try` before a stack unsets it.
 
 Inspect the evaluated result per stack:
 

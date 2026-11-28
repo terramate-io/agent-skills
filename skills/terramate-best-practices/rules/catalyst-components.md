@@ -131,7 +131,7 @@ module "s3_bucket" {
 
 **Benefits:**
 - Module wiring, versions and defaults live in one reviewed definition
-- Inputs are typed, so a wrong value fails at `terramate generate`, before any plan
+- Inputs are typed, so a value of the wrong type fails at `terramate generate`, before any plan
 - Bundles compose the component without knowing its internals
 - Upgrading every consumer is one change to the component plus `terramate generate`
 
@@ -141,7 +141,7 @@ Metadata and inputs:
 - `class`, `version` and `name` are required in `define component metadata`. `description` and `technologies` are optional.
 - An input without `default` is required. A missing value fails generation with `input 'name' is neither provided, nor has a default`.
 - Read values as `component.input.<name>.value`. Keep component code dependent on its own inputs only, and let the bundle pass values through the `inputs` of its `component` block. A component that reads `bundle.*` breaks silently outside a bundle: the expression is copied unevaluated into the generated file (`bucket = bundle.uuid`) and only Terraform reports the error.
-- Supported types are `string`, `number`, `bool`, `any`, `list(<type>)`, `set(<type>)`, `map(<type>)`, `tuple(<type>, ...)` and `object`. `list` and `map` need an element type. The Terraform form `object({ fifo = bool })` is rejected. Describe object fields with `attribute` blocks instead:
+- The common types are `string`, `number`, `bool`, `any`, `list(<type>)`, `set(<type>)`, `map(<type>)`, `tuple(<type>, ...)` and `object`. `any_of(<type>, <type>, ...)` accepts one of several types, and bundle inputs also accept `bundle("<class>")` (see `catalyst-bundles`). `list`, `set`, `map` and `tuple` need their element types. The Terraform form `object({ fifo = bool })` is rejected. Describe object fields with `attribute` blocks instead:
 
 ```hcl
 # components/example.com/aws-sns-topic/v1/inputs.tm.hcl
@@ -159,9 +159,11 @@ define component {
 }
 ```
 
+An `attribute` block accepts `type`, `description`, `default` and `required`. Attributes are optional unless `required = true`. A value supplied for an object input replaces the input's `default` as a whole and is not merged with it. Give every attribute either `required = true` or its own `default`. Otherwise an instance that sets only some attributes generates an incomplete object, and the error only appears in Terraform.
+
 Component code:
 - Every `generate_hcl` and `generate_file` block in the component directory is rendered into the consuming stack.
-- For a Terraform module in the same repository, wrap the path in `tm_source()`. `source = tm_source(".")` in `/modules/sns-topic` becomes `../../../../modules/sns-topic` in the stack `/stacks/prod/sns/alerts`. Registry and git sources need no wrapper.
+- For a Terraform module in the same repository, wrap the path in `tm_source()`. `source = tm_source(".")` in `/modules/sns-topic` becomes `../../../../modules/sns-topic` in the stack `/stacks/prod/sns/alerts`. The argument is a path from the repository root (`tm_source("/modules/sns-topic")`) or relative to the component directory, so the component does not have to live next to the module. Registry and git sources need no wrapper.
 
 Sources:
 - Use a path from the repository root (`/components/example.com/aws-s3-bucket/v1`) or a remote source such as `github.com/acme/infra-catalog//components/aws-s3-bucket/v1?ref=v1.2.0`.
@@ -176,7 +178,7 @@ terramate component create modules/sns-topic
 ```
 
 - The command needs a git remote named `origin`.
-- Review the result before use. Set `class` to a namespaced, versioned value, rename the generated `module "name"` label, replace the generated `source` (`//modules/...`) with `tm_source(".")` or a pinned remote source, and rewrite every `object({...})`, `optional(...)` or other Terraform-only type to `object` plus `attribute` blocks. `terramate generate` rejects the generated component only when an input has a Terraform-only type. With simple types it succeeds and writes `source = "//modules/..."` into the stack, which Terraform cannot resolve, so do not treat a passing generate as proof that the component is ready.
+- Review the result before use. Set `class` to a namespaced, versioned value, rename the generated `module "name"` label, replace the generated `source` with `tm_source(".")` or a pinned remote source, and rewrite every `object({...})`, `optional(...)` or other Terraform-only type to `object` plus `attribute` blocks. `terramate generate` rejects the generated component only when an input has a Terraform-only type. The command derives `source` from the `origin` remote as `<host>/<org>/<repo>//<module path>` without `?ref=`, for example `github.com/acme/infra//modules/sns-topic`. With simple types generation succeeds and writes that unpinned source into the stack, which then uses the remote default branch instead of the module next to the component. Do not treat a passing generate as proof that the component is ready.
 
 ## References
 

@@ -88,7 +88,7 @@ stacks/prod/vpc - stack changed because "../../../modules/vpc" changed because m
 
 ### Base reference
 
-Changes are computed with `git diff` against a base ref. On a feature branch the default is the remote default branch (`origin/main`). On the default branch it is `HEAD^`, which compares against the previous commit and fits merge commits created by pull requests. With Terramate 0.15.5 or later, a branch that is behind the default branch is compared against the `git merge-base` instead of the tip of the default branch. A `run` on such a branch is still stopped by the `git-out-of-sync` safeguard unless that safeguard is disabled.
+Changes are computed with `git diff` against a base ref. On a feature branch the default is the remote default branch (`origin/main`). On the default branch it is `HEAD^` when HEAD is the same commit as the local `origin/main` ref, which is the case in a CI checkout of a push to `main` and fits merge commits created by pull requests. When the two differ, the base is `git merge-base HEAD origin/main`: on a `main` with unpushed commits all of them count as changed, and a `main` that is behind `origin/main` selects nothing. With Terramate 0.15.5 or later, a branch that is behind the default branch is compared against the `git merge-base` instead of the tip of the default branch. A `run` on such a branch is still stopped by the `git-out-of-sync` safeguard unless that safeguard is disabled.
 
 Override the base with `-B`/`--git-change-base` when the defaults do not fit, for example after a rebase or squash merge of several commits:
 

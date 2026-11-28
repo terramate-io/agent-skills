@@ -79,7 +79,7 @@ stacks/prod/eks
 - Each stack has its own state, so plans are short and failures stay contained
 - Directories like `stacks/prod` carry configuration that all stacks below inherit
 - Nesting gives ordering for free: `vpc` runs before `vpc/subnets`
-- `terramate -C stacks/prod list` scopes any command to a subtree
+- `terramate -C stacks/prod list` scopes any command to a subtree. With `-C`, `list` prints paths relative to that directory
 - Sibling stacks without ordering between them can run in parallel
 
 ## Additional Context
