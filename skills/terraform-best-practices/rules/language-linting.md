@@ -173,8 +173,8 @@ pre-commit run --all-files
 ### CI Workflow
 
 ```yaml
-# .github/workflows/terraform.yml
-name: Terraform CI
+# .github/workflows/terraform-lint.yml
+name: Terraform Lint
 
 on:
   pull_request:

@@ -142,7 +142,7 @@ resource "aws_ecs_service" "app" {
 
   # Rolling deployment: start new tasks before stopping old ones
   deployment_maximum_percent         = 200
-  deployment_minimum_healthy_percent = 50
+  deployment_minimum_healthy_percent = 100
 
   # Roll back to the last working task definition if the deployment fails
   deployment_circuit_breaker {

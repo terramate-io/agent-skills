@@ -28,6 +28,7 @@ terraform apply -auto-approve
 terraform fmt -check -recursive                   # Formatting
 terraform init -backend=false
 terraform validate                                # Syntax and references
+tflint --init                                     # Install the plugins named in .tflint.hcl
 tflint --recursive --config "$(pwd)/.tflint.hcl"  # Static analysis
 trivy config --exit-code 1 .                      # Misconfiguration scanning
 terraform test                                    # Native tests (Terraform 1.6 or later)
@@ -359,7 +360,7 @@ What does the test need?
 ### CI/CD Pipeline Example
 
 ```yaml
-# .github/workflows/terraform.yml
+# .github/workflows/terraform-ci.yml
 name: Terraform CI
 
 on:
@@ -369,7 +370,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write # OIDC token for configure-aws-credentials
 
 jobs:
   validate:
@@ -413,6 +413,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
+          version: v0.76.2 # Trivy release that the action installs
           scan-ref: .
           exit-code: '1'
 
@@ -425,6 +426,9 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      id-token: write # OIDC token for configure-aws-credentials
     env:
       CONFTEST_VERSION: 0.71.1
     steps:
@@ -458,6 +462,9 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write # OIDC token for configure-aws-credentials
     steps:
       - uses: actions/checkout@v7
 

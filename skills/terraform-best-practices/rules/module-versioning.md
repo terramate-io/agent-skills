@@ -82,12 +82,14 @@ Use the same constraint in every environment. To roll a new module version out s
 
 `.terraform.lock.hcl` records provider versions only. Module versions are fixed only by an exact `version` or by a `?ref=` in the source address.
 
-Use Renovate or Dependabot to raise pinned versions through pull requests. To update by hand, change the version in the configuration and run:
+Use Renovate or Dependabot to raise pinned versions through pull requests. To update by hand, change the version (or the `?ref=`) in the configuration and run:
 
 ```bash
-# Download the module versions that the configuration now selects
-terraform init -upgrade
+# Download the module versions that the configuration now selects; providers stay as locked
+terraform init
 ```
+
+Only a range constraint needs `terraform init -upgrade` to move to a newer matching version, and that command also upgrades providers within their constraints and changes the lock file.
 
 ## References
 

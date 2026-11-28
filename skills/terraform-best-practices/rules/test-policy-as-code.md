@@ -61,7 +61,7 @@ tfsec is superseded by Trivy: the tfsec maintainers moved its checks to Trivy an
 
 Conftest 0.60 and later and OPA 1.0 and later parse Rego v1 syntax by default: rules are written as `deny contains msg if { ... }`. The older form `deny[msg] { ... }` is rejected.
 
-Policies read the plan JSON. Each entry of `resource_changes` has `address`, `mode`, `type`, and `change.after` with the planned attribute values. `change.after` is `null` for a resource that is deleted, and attributes whose value is not known until apply are absent from it.
+Policies read the plan JSON. Each entry of `resource_changes` has `address`, `mode`, `type`, and `change.after` with the planned attribute values. `change.after` is `null` for a resource that is deleted, and attributes whose value is not known until apply are absent from it and are `true` in `change.after_unknown`. With the AWS provider, one unknown tag value makes the whole `tags` map unknown, so a rule that only reads `change.after.tags` skips such a resource. The policy below has a separate rule for this case.
 
 ```rego
 # policy/terraform.rego
@@ -109,6 +109,13 @@ deny contains msg if {
 	missing := required_tags - tag_keys(rc.change.after)
 	count(missing) > 0
 	msg := sprintf("%s: missing required tags %v", [rc.address, sort(missing)])
+}
+
+# Tags that are not known until apply cannot be checked: fail instead of passing silently
+deny contains msg if {
+	some rc in resources
+	rc.change.after_unknown.tags == true
+	msg := sprintf("%s: tags are not known at plan time and cannot be checked", [rc.address])
 }
 
 includes_port(rule, port) if {
@@ -196,13 +203,10 @@ on: [pull_request]
 
 permissions:
   contents: read
-  id-token: write # OIDC token for configure-aws-credentials
 
 jobs:
-  policy:
+  scan:
     runs-on: ubuntu-latest
-    env:
-      CONFTEST_VERSION: 0.71.1
     steps:
       - uses: actions/checkout@v7
 
@@ -210,6 +214,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
+          version: v0.76.2 # Trivy release that the action installs
           scan-ref: .
           severity: HIGH,CRITICAL
           exit-code: '1'
@@ -219,6 +224,16 @@ jobs:
         with:
           directory: .
           framework: terraform
+
+  policy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC token for configure-aws-credentials, only in the job that assumes a role
+    env:
+      CONFTEST_VERSION: 0.71.1
+    steps:
+      - uses: actions/checkout@v7
 
       - uses: hashicorp/setup-terraform@v4
         with:

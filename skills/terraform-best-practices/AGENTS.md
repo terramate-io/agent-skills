@@ -98,15 +98,37 @@ resource "aws_iam_role_policy" "app" {
 
 ### Pin AMIs in Production
 
-`most_recent = true` returns a different AMI as soon as a newer one is published, and the next plan then replaces every instance that uses it. Pin by exact name or ID for production; use `most_recent` only where automatic replacement is intended.
+`most_recent = true` returns a different AMI as soon as a newer one is published, and the next plan then replaces every instance that uses it. Use `most_recent` only where automatic replacement is intended.
+
+For production, pin the AMI by ID and pass the ID as a variable. An ID keeps working after the AMI is deprecated.
+
+```hcl
+variable "app_ami_id" {
+  type        = string
+  description = "ID of the AMI for the application servers. Changed deliberately, per region and environment."
+
+  validation {
+    condition     = startswith(var.app_ami_id, "ami-")
+    error_message = "The AMI ID must start with \"ami-\"."
+  }
+}
+
+resource "aws_instance" "app" {
+  ami           = var.app_ami_id
+  instance_type = "t3.micro"
+}
+```
+
+The alternative is to pin by exact name and set `include_deprecated = true`. Public AMIs get a deprecation date of two years after creation by default, and a deprecated AMI is not returned by a name filter unless `include_deprecated` is set: without it the lookup fails with "Your query returned no results" and blocks every plan. The name below is an example, not an existing AMI.
 
 ```hcl
 data "aws_ami" "app" {
-  owners = ["amazon"]
+  owners             = ["123456789012"] # Account that publishes the AMI
+  include_deprecated = true # A pinned AMI must still be found after its deprecation date
 
   filter {
     name   = "name"
-    values = ["al2023-ami-2023.0.20230301.0-kernel-6.1-x86_64"] # Exact name, changed deliberately
+    values = ["example-app-image-2026.11.01-x86_64"] # Example name: replace with the exact name of the AMI you tested
   }
 }
 ```
@@ -691,8 +713,8 @@ pre-commit run --all-files
 ### CI Workflow
 
 ```yaml
-# .github/workflows/terraform.yml
-name: Terraform CI
+# .github/workflows/terraform-lint.yml
+name: Terraform Lint
 
 on:
   pull_request:
@@ -914,7 +936,7 @@ resource "aws_instance" "web" {
 }
 ```
 
-`merge(local.common_tags, { ... })` is still needed where `default_tags` does not apply: the `tag` blocks of `aws_autoscaling_group`, and reusable modules that must not rely on the caller's provider configuration.
+`local.common_tags` is still needed where `default_tags` does not apply: `aws_autoscaling_group` (iterate the map with a `dynamic "tag"` block), and reusable modules that must not rely on the caller's provider configuration (`merge(local.common_tags, { ... })`).
 
 ### Name Complex Expressions
 
@@ -1112,7 +1134,7 @@ resource "kubernetes_config_map_v1" "config" {
 - Terraform does not parse the document. A syntax error is reported only if the provider validates that argument, otherwise by the remote API during apply or by the application that reads the file
 - Interpolated values are not escaped, so a quote, colon or newline in a variable breaks the document or changes its meaning
 - `terraform fmt` and editors cannot format or check the structure
-- Whitespace changes in the string show up as resource changes in the plan
+- Where the provider does not normalize the document (for example a ConfigMap value), whitespace changes in the string show up as resource changes in the plan
 
 ## Correct
 
@@ -2043,12 +2065,14 @@ Use the same constraint in every environment. To roll a new module version out s
 
 `.terraform.lock.hcl` records provider versions only. Module versions are fixed only by an exact `version` or by a `?ref=` in the source address.
 
-Use Renovate or Dependabot to raise pinned versions through pull requests. To update by hand, change the version in the configuration and run:
+Use Renovate or Dependabot to raise pinned versions through pull requests. To update by hand, change the version (or the `?ref=`) in the configuration and run:
 
 ```bash
-# Download the module versions that the configuration now selects
-terraform init -upgrade
+# Download the module versions that the configuration now selects; providers stay as locked
+terraform init
 ```
+
+Only a range constraint needs `terraform init -upgrade` to move to a newer matching version, and that command also upgrades providers within their constraints and changes the lock file.
 
 ## References
 
@@ -2625,6 +2649,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
+          version: v0.76.2   # Trivy release that the action installs
           scan-ref: .
           severity: HIGH,CRITICAL
           exit-code: '1'
@@ -2721,10 +2746,12 @@ Notes on this workflow:
 
 - `permissions: id-token: write` is required for `role-to-assume`. Without it the OIDC token request fails.
 - `terraform_wrapper: false` makes `terraform show` write only the plan to `plan.txt`. The comment step reads that file; it does not depend on step outputs.
-- The plan role needs read access to the infrastructure and read/write access to the state lock. Only the apply role can change infrastructure, and its trust policy should accept only the subject of the `production` environment. See `security-credentials`.
+- The plan role needs read access to the infrastructure and read/write access to the state lock. Its trust policy must accept two subjects, because the `plan` job runs for pull requests and for pushes to `main`: `repo:myorg/myrepo:pull_request` and `repo:myorg/myrepo:ref:refs/heads/main` (use `StringEquals` with a list of both). Only the apply role can change infrastructure, and its trust policy accepts only `repo:myorg/myrepo:environment:production`. See `security-credentials` for both trust policies.
 - The reviewer of the `production` environment reads the plan in the log of the `plan` job of the same run. `apply` applies that exact file. If the state changed in between, Terraform rejects the plan as stale and the run must be repeated.
 - A saved plan contains resolved values in clear text, and everyone with read access to the repository can download workflow artifacts. Keep the retention short, and do not use this pattern in a public repository.
-- Enable "Require branches to be up to date before merging" on `main` so that the plan reviewed in the pull request matches the plan produced after the merge.
+- The plan artifact expires after one day. Approve within that time, or re-run the workflow to get a fresh plan. While a run waits for approval, later runs on `main` wait in the concurrency group.
+- Enable "Require branches to be up to date before merging" on `main` so that the plan reviewed in the pull request matches the plan produced after the merge. This setting needs required status checks. If the jobs of this workflow are required status checks, remove the `paths` filters, otherwise pull requests that change no Terraform file cannot be merged.
+- Pull requests from forks get a read-only token without OIDC: the `plan` job fails for them. Plan such changes from a branch in the repository.
 - For OpenTofu, replace the setup step with `opentofu/setup-opentofu@v2` (inputs `tofu_version` and `tofu_wrapper`) and call `tofu` instead of `terraform`.
 - A tag of a third-party action can be moved to another commit. In repositories with deploy credentials, pin third-party actions to the commit SHA of the release and let Dependabot or Renovate update it.
 
@@ -2736,8 +2763,9 @@ Notes on this workflow:
 # Assumptions:
 # - The root module is at the repository root and uses a remote backend (S3 here).
 # - .terraform.lock.hcl and prod.tfvars are committed.
-# - AWS_ROLE_ARN is a CI/CD variable that holds the ARN of an IAM role which
-#   trusts the GitLab OIDC provider. AWS_REGION is set as a CI/CD variable too.
+# - AWS_PLAN_ROLE_ARN and AWS_APPLY_ROLE_ARN are CI/CD variables that hold the
+#   ARNs of two IAM roles which trust the GitLab OIDC provider. AWS_REGION is
+#   set as a CI/CD variable too.
 # - "production" is a protected environment.
 stages:
   - validate
@@ -2746,7 +2774,7 @@ stages:
 
 default:
   image:
-    name: hashicorp/terraform:1.17
+    name: hashicorp/terraform:1.17.2
     entrypoint: [""]   # the image's entrypoint is "terraform"; GitLab needs a shell
 
 variables:
@@ -2785,6 +2813,8 @@ scan:
 plan:
   stage: plan
   extends: .aws_oidc
+  variables:
+    AWS_ROLE_ARN: $AWS_PLAN_ROLE_ARN   # read-only role
   script:
     - terraform plan -input=false -var-file=prod.tfvars -out=plan.cache
   artifacts:
@@ -2800,6 +2830,8 @@ apply:
   stage: apply
   extends: .aws_oidc
   needs: [plan]   # downloads plan.cache from the plan job of the same pipeline
+  variables:
+    AWS_ROLE_ARN: $AWS_APPLY_ROLE_ARN   # the only role that can change infrastructure
   script:
     - terraform apply -input=false plan.cache
   environment:
@@ -2811,6 +2843,8 @@ apply:
 ```
 
 `plan` runs in merge request pipelines and on the default branch. `apply` exists only on the default branch, so the `plan.cache` it applies always comes from the same pipeline. The AWS provider and the S3 backend read `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` from the environment and assume the role with the ID token.
+
+Each job sets `AWS_ROLE_ARN` to its own role. The subject of the ID token is `project_path:mygroup/myproject:ref_type:branch:ref:<branch>`. The apply role's trust policy accepts only `project_path:mygroup/myproject:ref_type:branch:ref:main`. The plan role is read-only (plus read/write access to the state lock) and can accept any branch of the project. With one shared role, everyone who can push a branch could change `.gitlab-ci.yml` and apply with it: the protected environment protects the job, not the role.
 
 ### Atlantis
 
@@ -2955,7 +2989,7 @@ Version control provides a complete history of infrastructure changes, enables c
 ```bash
 # Every configuration in version control
 git init
-git add .
+git add .gitignore main.tf variables.tf outputs.tf versions.tf .terraform.lock.hcl
 git commit -m "Initial infrastructure configuration"
 git push origin main
 ```
@@ -2978,8 +3012,8 @@ Choose the approach that fits your organization's needs. The key principles are:
 ```bash
 # Feature branch workflow
 git checkout -b feature/add-cache-layer
-# Make changes
-git add .
+# Make changes, then stage only the files you changed
+git add main.tf variables.tf
 git commit -m "Add ElastiCache for session storage"
 git push origin feature/add-cache-layer
 # Create pull request for review
@@ -3015,7 +3049,7 @@ git commit -m "wip"
 
 ### .gitignore for Terraform
 
-Ignore local working files, state, saved plans, and variable files that Terraform loads automatically. Commit non-secret per-environment variable files such as `dev.tfvars` and `prod.tfvars`: CI passes them with `-var-file`. Never put secrets in tfvars files.
+Ignore local working files, state, saved plans and their renderings, debug logs, credentials, and variable files that Terraform loads automatically. Create the `.gitignore` before the first commit, and stage files by name instead of with `git add .`: plan files, logs and pulled state are easy to commit by accident. Commit non-secret per-environment variable files such as `dev.tfvars` and `prod.tfvars`: CI passes them with `-var-file`. Never put secrets in tfvars files.
 
 ```gitignore
 # Local .terraform directories
@@ -3026,10 +3060,18 @@ Ignore local working files, state, saved plans, and variable files that Terrafor
 *.tfstate.*
 .terraform.tfstate.lock.info
 
-# Saved plan files (contain resolved values, including secrets)
+# Saved plan files and their text or JSON renderings
+# (contain resolved values, including secrets)
 tfplan
 *.tfplan
+tfplan.json
+*.tfplan.json
 plan.cache
+plan.txt
+
+# Debug logs and pulled state (can contain secrets)
+*.log
+state.json
 
 # Override files
 override.tf
@@ -3048,6 +3090,13 @@ terraform.tfvars.json
 *.auto.tfvars
 *.auto.tfvars.json
 secret*.tfvars
+
+# Credentials and keys
+.env
+.env.*
+credentials*
+*.pem
+*.key
 
 # Do NOT ignore .terraform.lock.hcl: the lock file is committed.
 ```
@@ -3418,7 +3467,7 @@ output "instance" {
 
 Use this sparingly:
 
-- Every attribute of the provider schema becomes part of the module interface. A provider upgrade that renames or removes an attribute breaks callers of the module, and deprecated attributes of the resource produce "Deprecated value used" warnings for the output.
+- Every attribute of the provider schema becomes part of the module interface. A provider upgrade that renames or removes an attribute breaks callers of the module, and deprecated attributes of the resource produce "Deprecated value used" warnings for the output (OpenTofu: "Value derived from a deprecated source").
 - If the resource has sensitive attributes, for example `aws_db_instance` (`password`) or `random_password` (`result`), `terraform plan` rejects the output in a root module with "Output refers to sensitive values" unless the output is marked `sensitive = true`. In a child module no error is raised and the sensitive attributes stay marked sensitive for the caller.
 - The object is written to the state of every configuration that outputs it. Do not export resources that hold secrets (see `output-no-secrets`).
 
@@ -4085,7 +4134,7 @@ terraform {
 }
 ```
 
-OpenTofu has its own version numbers (1.13 at the time of writing) and checks `required_version` against them. Write the constraint for the tool that runs the configuration.
+OpenTofu has its own version numbers (1.13 at the time of writing). OpenTofu 1.12 and later does not enforce a `required_version` that is written in a `.tf` file, because it treats that as a Terraform constraint. To constrain the OpenTofu version, add a `versions.tofu` file with `terraform { required_version = "~> 1.13" }` (enforced by OpenTofu 1.8 and later, the versions that read `.tofu` files), or with `language { compatible_with { opentofu = ">= 1.12" } }` (OpenTofu 1.12 or later). Terraform does not read `.tofu` files and rejects a `language` block. If a `versions.tofu` and a `versions.tf` both exist, OpenTofu ignores the whole `versions.tf`, so repeat `required_providers` in `versions.tofu`.
 
 ### Reusable Module: Minimum Only
 
@@ -4148,6 +4197,8 @@ terraform init -upgrade
 # Record checksums for every platform that runs Terraform (CI and workstations)
 terraform providers lock -platform=linux_amd64 -platform=darwin_arm64
 ```
+
+OpenTofu 1.12 or later records the checksums for all platforms during `tofu init`, so the `providers lock` step is usually not needed there.
 
 To find out whether newer versions exist, use Renovate or Dependabot. `terraform version` prints the versions in use, not the available ones.
 
@@ -4511,7 +4562,7 @@ resource "aws_ecs_service" "app" {
 
   # Rolling deployment: start new tasks before stopping old ones
   deployment_maximum_percent         = 200
-  deployment_minimum_healthy_percent = 50
+  deployment_minimum_healthy_percent = 100
 
   # Roll back to the last working task definition if the deployment fails
   deployment_circuit_breaker {
@@ -4829,7 +4880,7 @@ with the plan, either disable lifecycle.prevent_destroy or reduce the scope
 of the plan using the -target option.
 ```
 
-The same error stops a plan that replaces the resource, because a replacement destroys the old object.
+OpenTofu titles the error `Resource instance cannot be destroyed` and suggests `-exclude` instead of `-target`. The same error stops a plan that replaces the resource, because a replacement destroys the old object.
 
 ### Limits of prevent_destroy
 
@@ -4931,7 +4982,7 @@ resource "aws_db_instance" "main" {
 
 ## replace_triggered_by
 
-`replace_triggered_by` accepts only managed resources, resource instances, or their attributes. Terraform replaces the resource when any of the referenced items is planned for an update or a replacement.
+`replace_triggered_by` accepts only managed resources, resource instances, or their attributes. Terraform replaces the resource when any of the referenced items is planned for an update or a replacement (OpenTofu before 1.12: update only).
 
 ### Force Replacement on Dependency Change
 
@@ -5400,14 +5451,18 @@ rule "aws_resource_missing_tags" {
 ```
 
 ```yaml
-# .github/workflows/terraform.yml
+# Steps of the lint job in .github/workflows/terraform-lint.yml (see `language-linting`)
 - uses: terraform-linters/setup-tflint@v6
+  with:
+    tflint_version: v0.66.0
 
 - name: Check Required Tags
   run: |
     tflint --init
-    tflint --recursive
+    tflint --recursive --config "$(pwd)/.tflint.hcl"
 ```
+
+With `--recursive`, TFLint reads `.tflint.hcl` from each directory it visits. Pass the root configuration with an absolute `--config` path, otherwise the rule is not loaded in subdirectories and the step passes without checking tags.
 
 ## References
 
@@ -5527,7 +5582,8 @@ resource "aws_iam_role" "github_actions_deploy" {
   })
 }
 
-# Plan role: pull request runs, attach read-only permissions only
+# Plan role: plan jobs for pull requests and for pushes to main,
+# attach read-only permissions only
 resource "aws_iam_role" "github_actions_plan" {
   name = "GitHubActionsPlan"
 
@@ -5542,13 +5598,18 @@ resource "aws_iam_role" "github_actions_plan" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:myorg/myrepo:pull_request"
+          "token.actions.githubusercontent.com:sub" = [
+            "repo:myorg/myrepo:pull_request",
+            "repo:myorg/myrepo:ref:refs/heads/main",
+          ]
         }
       }
     }]
   })
 }
 ```
+
+The plan role accepts two subjects because the `plan` job of the workflow in `org-change-workflow` runs for pull requests and again for pushes to `main`, and a job without an environment gets `...:pull_request` in the first case and `...:ref:refs/heads/main` in the second.
 
 The format of the `sub` claim depends on the repository:
 
@@ -5557,7 +5618,7 @@ The format of the `sub` claim depends on the repository:
 - GitHub Enterprise Server uses the name format only.
 - Organization and repository administrators can customize which claims the subject contains. Check the claim your workflow sends before writing the condition.
 
-The subject is `...:pull_request` only for jobs that are triggered by a pull request event and do not reference an environment. A job that references an environment always gets `...:environment:<name>`.
+The subject is `...:pull_request` only for jobs that are triggered by a pull request event and do not reference an environment. A job that is triggered by a push to a branch and does not reference an environment gets `...:ref:refs/heads/<branch>`. A job that references an environment always gets `...:environment:<name>`.
 
 ### Option 2: Instance/Workload Identity
 
@@ -5642,21 +5703,59 @@ provider "aws" {
 
 ### Never Commit Credentials
 
+The `.gitignore` is the same as in `org-version-control`:
+
 ```text
-# .gitignore
-*.auto.tfvars
+# Local .terraform directories
+**/.terraform/*
+
+# State files and the local state lock
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+
+# Saved plan files and their text or JSON renderings
+# (contain resolved values, including secrets)
+tfplan
+*.tfplan
+tfplan.json
+*.tfplan.json
+plan.cache
+plan.txt
+
+# Debug logs and pulled state (can contain secrets)
+*.log
+state.json
+
+# Override files
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# CLI config files
+.terraformrc
+terraform.rc
+
+# Variable files that Terraform loads automatically, and local secret files.
+# Per-environment files such as dev.tfvars and prod.tfvars are committed.
 terraform.tfvars
+terraform.tfvars.json
+*.auto.tfvars
+*.auto.tfvars.json
 secret*.tfvars
+
+# Credentials and keys
 .env
 .env.*
 credentials*
 *.pem
 *.key
-tfplan
-*.tfplan
+
+# Do NOT ignore .terraform.lock.hcl: the lock file is committed.
 ```
 
-Commit per-environment tfvars files that hold no secrets (`dev.tfvars`, `prod.tfvars`). Never put secrets in tfvars files. Saved plan files contain the values of all variables and resources, so do not commit them either.
+Commit per-environment tfvars files that hold no secrets (`dev.tfvars`, `prod.tfvars`). Never put secrets in tfvars files. Saved plan files, their JSON or text renderings, debug logs and pulled state contain the values of variables and resources, so do not commit them either.
 
 ## Additional Context
 
@@ -6121,7 +6220,7 @@ The ID does not match an existing object. Check the ID format in the provider do
 Error: Resource already managed by Terraform
 ```
 
-The address is already in state (OpenTofu: `Resource already managed by OpenTofu`). Check with `terraform state list`.
+The address is already in state (OpenTofu: `Resource already managed by OpenTofu`). Only the `terraform import` command reports this. An `import` block whose `to` address is already in state is skipped without an error, also when its `id` differs from the managed object. Check with `terraform state list`.
 
 ### Post-Import Checklist
 
@@ -6129,7 +6228,7 @@ The address is already in state (OpenTofu: `Resource already managed by OpenTofu
 - [ ] Generated configuration is refactored (no hardcoded IDs where references exist)
 - [ ] Sensitive values are not hardcoded in the configuration
 - [ ] Tags and naming conventions applied
-- [ ] `import` blocks removed
+- [ ] `import` blocks removed or kept deliberately as a record
 - [ ] Team notified of newly managed resources
 
 ### Preventing Accidental Destruction
@@ -6190,12 +6289,12 @@ terraform {
     key          = "prod/terraform.tfstate"
     region       = "us-east-1"
     encrypt      = true
-    use_lockfile = true # Requires Terraform 1.10 or later, OpenTofu 1.10 or later
+    use_lockfile = true # Requires Terraform 1.11 or later (experimental in 1.10), OpenTofu 1.10 or later
   }
 }
 ```
 
-With `use_lockfile = true` the backend writes a lock object next to the state object (`prod/terraform.tfstate.tflock`) with an S3 conditional write. The identity that runs Terraform needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the lock object.
+`use_lockfile` is experimental in Terraform 1.10 and generally available from Terraform 1.11. With `use_lockfile = true` the backend writes a lock object next to the state object (`prod/terraform.tfstate.tflock`) with an S3 conditional write. The identity that runs Terraform needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the lock object.
 
 **For GCS:**
 
@@ -6259,7 +6358,7 @@ Local state files are a single point of failure and make collaboration impossibl
 ```hcl
 # No backend configuration - state stored locally
 terraform {
-  required_version = ">= 1.10"
+  required_version = ">= 1.11"
 }
 
 resource "aws_instance" "web" {
@@ -6274,14 +6373,14 @@ resource "aws_instance" "web" {
 
 ```hcl
 terraform {
-  required_version = ">= 1.10"
+  required_version = ">= 1.11"
 
   backend "s3" {
     bucket       = "my-terraform-state"
     key          = "prod/terraform.tfstate"
     region       = "us-east-1"
     encrypt      = true
-    use_lockfile = true # Requires Terraform 1.10 or later, OpenTofu 1.10 or later
+    use_lockfile = true # Requires Terraform 1.11 or later (experimental in 1.10), OpenTofu 1.10 or later
   }
 }
 
@@ -6300,7 +6399,7 @@ resource "aws_instance" "web" {
 ## Additional Context
 
 Common remote backend options:
-- **S3** (`backend "s3"`) - locking with a lock file in the bucket via `use_lockfile`. DynamoDB locking (`dynamodb_table`) is deprecated in Terraform and still supported in OpenTofu, see `state-locking`.
+- **S3** (`backend "s3"`) - locking with a lock file in the bucket via `use_lockfile` (Terraform 1.11 or later, OpenTofu 1.10 or later). DynamoDB locking (`dynamodb_table`) is deprecated in Terraform and still supported in OpenTofu, see `state-locking`.
 - **GCS** (`backend "gcs"`) - Google Cloud Storage with built-in locking
 - **Azure Blob Storage** (`backend "azurerm"`) - built-in locking through blob leases
 - **HCP Terraform / Terraform Enterprise** (`cloud` block) - managed state, locking and remote runs.
@@ -6383,7 +6482,7 @@ tfsec is superseded by Trivy: the tfsec maintainers moved its checks to Trivy an
 
 Conftest 0.60 and later and OPA 1.0 and later parse Rego v1 syntax by default: rules are written as `deny contains msg if { ... }`. The older form `deny[msg] { ... }` is rejected.
 
-Policies read the plan JSON. Each entry of `resource_changes` has `address`, `mode`, `type`, and `change.after` with the planned attribute values. `change.after` is `null` for a resource that is deleted, and attributes whose value is not known until apply are absent from it.
+Policies read the plan JSON. Each entry of `resource_changes` has `address`, `mode`, `type`, and `change.after` with the planned attribute values. `change.after` is `null` for a resource that is deleted, and attributes whose value is not known until apply are absent from it and are `true` in `change.after_unknown`. With the AWS provider, one unknown tag value makes the whole `tags` map unknown, so a rule that only reads `change.after.tags` skips such a resource. The policy below has a separate rule for this case.
 
 ```rego
 # policy/terraform.rego
@@ -6431,6 +6530,13 @@ deny contains msg if {
 	missing := required_tags - tag_keys(rc.change.after)
 	count(missing) > 0
 	msg := sprintf("%s: missing required tags %v", [rc.address, sort(missing)])
+}
+
+# Tags that are not known until apply cannot be checked: fail instead of passing silently
+deny contains msg if {
+	some rc in resources
+	rc.change.after_unknown.tags == true
+	msg := sprintf("%s: tags are not known at plan time and cannot be checked", [rc.address])
 }
 
 includes_port(rule, port) if {
@@ -6518,13 +6624,10 @@ on: [pull_request]
 
 permissions:
   contents: read
-  id-token: write # OIDC token for configure-aws-credentials
 
 jobs:
-  policy:
+  scan:
     runs-on: ubuntu-latest
-    env:
-      CONFTEST_VERSION: 0.71.1
     steps:
       - uses: actions/checkout@v7
 
@@ -6532,6 +6635,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
+          version: v0.76.2 # Trivy release that the action installs
           scan-ref: .
           severity: HIGH,CRITICAL
           exit-code: '1'
@@ -6541,6 +6645,16 @@ jobs:
         with:
           directory: .
           framework: terraform
+
+  policy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC token for configure-aws-credentials, only in the job that assumes a role
+    env:
+      CONFTEST_VERSION: 0.71.1
+    steps:
+      - uses: actions/checkout@v7
 
       - uses: hashicorp/setup-terraform@v4
         with:
@@ -6648,6 +6762,7 @@ terraform apply -auto-approve
 terraform fmt -check -recursive                   # Formatting
 terraform init -backend=false
 terraform validate                                # Syntax and references
+tflint --init                                     # Install the plugins named in .tflint.hcl
 tflint --recursive --config "$(pwd)/.tflint.hcl"  # Static analysis
 trivy config --exit-code 1 .                      # Misconfiguration scanning
 terraform test                                    # Native tests (Terraform 1.6 or later)
@@ -6979,7 +7094,7 @@ What does the test need?
 ### CI/CD Pipeline Example
 
 ```yaml
-# .github/workflows/terraform.yml
+# .github/workflows/terraform-ci.yml
 name: Terraform CI
 
 on:
@@ -6989,7 +7104,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write # OIDC token for configure-aws-credentials
 
 jobs:
   validate:
@@ -7033,6 +7147,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
+          version: v0.76.2 # Trivy release that the action installs
           scan-ref: .
           exit-code: '1'
 
@@ -7045,6 +7160,9 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      id-token: write # OIDC token for configure-aws-credentials
     env:
       CONFTEST_VERSION: 0.71.1
     steps:
@@ -7078,6 +7196,9 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write # OIDC token for configure-aws-credentials
     steps:
       - uses: actions/checkout@v7
 
@@ -7465,7 +7586,7 @@ resource "aws_db_instance" "main" {
 }
 ```
 
-An ephemeral variable can only be referenced where its value is not persisted: write-only arguments, `provider` blocks, `ephemeral` resource blocks, provisioner and connection blocks, and other ephemeral variables, locals, and outputs. Assigning it to an ordinary resource argument fails with "Invalid use of ephemeral value".
+An ephemeral variable can only be referenced where its value is not persisted: write-only arguments, `provider` blocks, `ephemeral` resource blocks, provisioner and connection blocks, and other ephemeral variables, locals, and outputs. Assigning it to an ordinary resource argument fails with "Invalid use of ephemeral value" (OpenTofu: "Ephemeral value used in non-ephemeral context").
 
 Because the write-only value is not stored, Terraform cannot detect that it changed. The provider sends the value again only when the matching `_wo_version` argument changes.
 
@@ -7482,7 +7603,7 @@ export TF_VAR_database_password="$(aws secretsmanager get-secret-value \
 terraform apply
 ```
 
-Do not put secrets in `.tfvars` files that are committed to version control.
+Do not put secrets in `.tfvars` files, also not in ignored ones.
 
 ### HCP Terraform and Terraform Enterprise Variables
 

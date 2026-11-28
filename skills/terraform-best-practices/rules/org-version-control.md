@@ -34,7 +34,7 @@ Version control provides a complete history of infrastructure changes, enables c
 ```bash
 # Every configuration in version control
 git init
-git add .
+git add .gitignore main.tf variables.tf outputs.tf versions.tf .terraform.lock.hcl
 git commit -m "Initial infrastructure configuration"
 git push origin main
 ```
@@ -57,8 +57,8 @@ Choose the approach that fits your organization's needs. The key principles are:
 ```bash
 # Feature branch workflow
 git checkout -b feature/add-cache-layer
-# Make changes
-git add .
+# Make changes, then stage only the files you changed
+git add main.tf variables.tf
 git commit -m "Add ElastiCache for session storage"
 git push origin feature/add-cache-layer
 # Create pull request for review
@@ -94,7 +94,7 @@ git commit -m "wip"
 
 ### .gitignore for Terraform
 
-Ignore local working files, state, saved plans, and variable files that Terraform loads automatically. Commit non-secret per-environment variable files such as `dev.tfvars` and `prod.tfvars`: CI passes them with `-var-file`. Never put secrets in tfvars files.
+Ignore local working files, state, saved plans and their renderings, debug logs, credentials, and variable files that Terraform loads automatically. Create the `.gitignore` before the first commit, and stage files by name instead of with `git add .`: plan files, logs and pulled state are easy to commit by accident. Commit non-secret per-environment variable files such as `dev.tfvars` and `prod.tfvars`: CI passes them with `-var-file`. Never put secrets in tfvars files.
 
 ```gitignore
 # Local .terraform directories
@@ -105,10 +105,18 @@ Ignore local working files, state, saved plans, and variable files that Terrafor
 *.tfstate.*
 .terraform.tfstate.lock.info
 
-# Saved plan files (contain resolved values, including secrets)
+# Saved plan files and their text or JSON renderings
+# (contain resolved values, including secrets)
 tfplan
 *.tfplan
+tfplan.json
+*.tfplan.json
 plan.cache
+plan.txt
+
+# Debug logs and pulled state (can contain secrets)
+*.log
+state.json
 
 # Override files
 override.tf
@@ -127,6 +135,13 @@ terraform.tfvars.json
 *.auto.tfvars
 *.auto.tfvars.json
 secret*.tfvars
+
+# Credentials and keys
+.env
+.env.*
+credentials*
+*.pem
+*.key
 
 # Do NOT ignore .terraform.lock.hcl: the lock file is committed.
 ```

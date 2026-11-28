@@ -187,7 +187,7 @@ with the plan, either disable lifecycle.prevent_destroy or reduce the scope
 of the plan using the -target option.
 ```
 
-The same error stops a plan that replaces the resource, because a replacement destroys the old object.
+OpenTofu titles the error `Resource instance cannot be destroyed` and suggests `-exclude` instead of `-target`. The same error stops a plan that replaces the resource, because a replacement destroys the old object.
 
 ### Limits of prevent_destroy
 
@@ -289,7 +289,7 @@ resource "aws_db_instance" "main" {
 
 ## replace_triggered_by
 
-`replace_triggered_by` accepts only managed resources, resource instances, or their attributes. Terraform replaces the resource when any of the referenced items is planned for an update or a replacement.
+`replace_triggered_by` accepts only managed resources, resource instances, or their attributes. Terraform replaces the resource when any of the referenced items is planned for an update or a replacement (OpenTofu before 1.12: update only).
 
 ### Force Replacement on Dependency Change
 

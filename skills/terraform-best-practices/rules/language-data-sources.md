@@ -92,15 +92,37 @@ resource "aws_iam_role_policy" "app" {
 
 ### Pin AMIs in Production
 
-`most_recent = true` returns a different AMI as soon as a newer one is published, and the next plan then replaces every instance that uses it. Pin by exact name or ID for production; use `most_recent` only where automatic replacement is intended.
+`most_recent = true` returns a different AMI as soon as a newer one is published, and the next plan then replaces every instance that uses it. Use `most_recent` only where automatic replacement is intended.
+
+For production, pin the AMI by ID and pass the ID as a variable. An ID keeps working after the AMI is deprecated.
+
+```hcl
+variable "app_ami_id" {
+  type        = string
+  description = "ID of the AMI for the application servers. Changed deliberately, per region and environment."
+
+  validation {
+    condition     = startswith(var.app_ami_id, "ami-")
+    error_message = "The AMI ID must start with \"ami-\"."
+  }
+}
+
+resource "aws_instance" "app" {
+  ami           = var.app_ami_id
+  instance_type = "t3.micro"
+}
+```
+
+The alternative is to pin by exact name and set `include_deprecated = true`. Public AMIs get a deprecation date of two years after creation by default, and a deprecated AMI is not returned by a name filter unless `include_deprecated` is set: without it the lookup fails with "Your query returned no results" and blocks every plan. The name below is an example, not an existing AMI.
 
 ```hcl
 data "aws_ami" "app" {
-  owners = ["amazon"]
+  owners             = ["123456789012"] # Account that publishes the AMI
+  include_deprecated = true # A pinned AMI must still be found after its deprecation date
 
   filter {
     name   = "name"
-    values = ["al2023-ami-2023.0.20230301.0-kernel-6.1-x86_64"] # Exact name, changed deliberately
+    values = ["example-app-image-2026.11.01-x86_64"] # Example name: replace with the exact name of the AMI you tested
   }
 }
 ```

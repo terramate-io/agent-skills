@@ -36,6 +36,8 @@ Reference these guidelines when:
 | 9 | Performance Optimization | LOW-MEDIUM | `perf-` |
 | 10 | Testing & Validation | LOW | `test-` |
 
+The impact column is the typical priority of the rules in a category. Each rule file states its own priority, which can be higher or lower.
+
 ## Quick Reference
 
 ### 1. Organization & Workflow (CRITICAL) - 5 rules
@@ -78,10 +80,10 @@ Reference these guidelines when:
 
 - `variable-types` - Use specific types, positive naming, nullable
 - `variable-validation` - Add validation rules for early error detection
-- `variable-sensitive` - Mark secrets as sensitive, no defaults, keep them out of state with ephemeral values
+- `variable-sensitive` (CRITICAL) - Mark secrets as sensitive, no defaults, keep them out of state with ephemeral values
 - `variable-descriptions` - Document all variables with descriptions
 - `output-descriptions` - Document all outputs with descriptions
-- `output-no-secrets` - Never output secrets directly; `sensitive` values are still stored in state
+- `output-no-secrets` (CRITICAL) - Never output secrets directly; `sensitive` values are still stored in state
 
 ### 7. Language Best Practices (MEDIUM) - 5 rules
 
@@ -93,7 +95,7 @@ Reference these guidelines when:
 
 ### 8. Provider Configuration (MEDIUM) - 1 rule
 
-- `provider-version-constraints` - Pin provider versions
+- `provider-version-constraints` - Constrain provider versions (`~>` in root modules, minimum only in reusable modules) and commit the lock file
 
 ### 9. Performance Optimization (LOW-MEDIUM) - 2 rules
 

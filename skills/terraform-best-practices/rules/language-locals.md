@@ -116,7 +116,7 @@ resource "aws_instance" "web" {
 }
 ```
 
-`merge(local.common_tags, { ... })` is still needed where `default_tags` does not apply: the `tag` blocks of `aws_autoscaling_group`, and reusable modules that must not rely on the caller's provider configuration.
+`local.common_tags` is still needed where `default_tags` does not apply: `aws_autoscaling_group` (iterate the map with a `dynamic "tag"` block), and reusable modules that must not rely on the caller's provider configuration (`merge(local.common_tags, { ... })`).
 
 ### Name Complex Expressions
 

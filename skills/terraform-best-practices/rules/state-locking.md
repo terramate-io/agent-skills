@@ -31,12 +31,12 @@ terraform {
     key          = "prod/terraform.tfstate"
     region       = "us-east-1"
     encrypt      = true
-    use_lockfile = true # Requires Terraform 1.10 or later, OpenTofu 1.10 or later
+    use_lockfile = true # Requires Terraform 1.11 or later (experimental in 1.10), OpenTofu 1.10 or later
   }
 }
 ```
 
-With `use_lockfile = true` the backend writes a lock object next to the state object (`prod/terraform.tfstate.tflock`) with an S3 conditional write. The identity that runs Terraform needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the lock object.
+`use_lockfile` is experimental in Terraform 1.10 and generally available from Terraform 1.11. With `use_lockfile = true` the backend writes a lock object next to the state object (`prod/terraform.tfstate.tflock`) with an S3 conditional write. The identity that runs Terraform needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the lock object.
 
 **For GCS:**
 

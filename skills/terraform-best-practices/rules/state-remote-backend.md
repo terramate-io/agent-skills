@@ -12,7 +12,7 @@ Local state files are a single point of failure and make collaboration impossibl
 ```hcl
 # No backend configuration - state stored locally
 terraform {
-  required_version = ">= 1.10"
+  required_version = ">= 1.11"
 }
 
 resource "aws_instance" "web" {
@@ -27,14 +27,14 @@ resource "aws_instance" "web" {
 
 ```hcl
 terraform {
-  required_version = ">= 1.10"
+  required_version = ">= 1.11"
 
   backend "s3" {
     bucket       = "my-terraform-state"
     key          = "prod/terraform.tfstate"
     region       = "us-east-1"
     encrypt      = true
-    use_lockfile = true # Requires Terraform 1.10 or later, OpenTofu 1.10 or later
+    use_lockfile = true # Requires Terraform 1.11 or later (experimental in 1.10), OpenTofu 1.10 or later
   }
 }
 
@@ -53,7 +53,7 @@ resource "aws_instance" "web" {
 ## Additional Context
 
 Common remote backend options:
-- **S3** (`backend "s3"`) - locking with a lock file in the bucket via `use_lockfile`. DynamoDB locking (`dynamodb_table`) is deprecated in Terraform and still supported in OpenTofu, see `state-locking`.
+- **S3** (`backend "s3"`) - locking with a lock file in the bucket via `use_lockfile` (Terraform 1.11 or later, OpenTofu 1.10 or later). DynamoDB locking (`dynamodb_table`) is deprecated in Terraform and still supported in OpenTofu, see `state-locking`.
 - **GCS** (`backend "gcs"`) - Google Cloud Storage with built-in locking
 - **Azure Blob Storage** (`backend "azurerm"`) - built-in locking through blob leases
 - **HCP Terraform / Terraform Enterprise** (`cloud` block) - managed state, locking and remote runs.

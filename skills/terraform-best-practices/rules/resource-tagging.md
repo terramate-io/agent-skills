@@ -217,14 +217,18 @@ rule "aws_resource_missing_tags" {
 ```
 
 ```yaml
-# .github/workflows/terraform.yml
+# Steps of the lint job in .github/workflows/terraform-lint.yml (see `language-linting`)
 - uses: terraform-linters/setup-tflint@v6
+  with:
+    tflint_version: v0.66.0
 
 - name: Check Required Tags
   run: |
     tflint --init
-    tflint --recursive
+    tflint --recursive --config "$(pwd)/.tflint.hcl"
 ```
+
+With `--recursive`, TFLint reads `.tflint.hcl` from each directory it visits. Pass the root configuration with an absolute `--config` path, otherwise the rule is not loaded in subdirectories and the step passes without checking tags.
 
 ## References
 

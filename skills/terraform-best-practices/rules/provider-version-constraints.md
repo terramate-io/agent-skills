@@ -57,7 +57,7 @@ terraform {
 }
 ```
 
-OpenTofu has its own version numbers (1.13 at the time of writing) and checks `required_version` against them. Write the constraint for the tool that runs the configuration.
+OpenTofu has its own version numbers (1.13 at the time of writing). OpenTofu 1.12 and later does not enforce a `required_version` that is written in a `.tf` file, because it treats that as a Terraform constraint. To constrain the OpenTofu version, add a `versions.tofu` file with `terraform { required_version = "~> 1.13" }` (enforced by OpenTofu 1.8 and later, the versions that read `.tofu` files), or with `language { compatible_with { opentofu = ">= 1.12" } }` (OpenTofu 1.12 or later). Terraform does not read `.tofu` files and rejects a `language` block. If a `versions.tofu` and a `versions.tf` both exist, OpenTofu ignores the whole `versions.tf`, so repeat `required_providers` in `versions.tofu`.
 
 ### Reusable Module: Minimum Only
 
@@ -120,6 +120,8 @@ terraform init -upgrade
 # Record checksums for every platform that runs Terraform (CI and workstations)
 terraform providers lock -platform=linux_amd64 -platform=darwin_arm64
 ```
+
+OpenTofu 1.12 or later records the checksums for all platforms during `tofu init`, so the `providers lock` step is usually not needed there.
 
 To find out whether newer versions exist, use Renovate or Dependabot. `terraform version` prints the versions in use, not the available ones.
 

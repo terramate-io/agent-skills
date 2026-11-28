@@ -110,7 +110,7 @@ output "instance" {
 
 Use this sparingly:
 
-- Every attribute of the provider schema becomes part of the module interface. A provider upgrade that renames or removes an attribute breaks callers of the module, and deprecated attributes of the resource produce "Deprecated value used" warnings for the output.
+- Every attribute of the provider schema becomes part of the module interface. A provider upgrade that renames or removes an attribute breaks callers of the module, and deprecated attributes of the resource produce "Deprecated value used" warnings for the output (OpenTofu: "Value derived from a deprecated source").
 - If the resource has sensitive attributes, for example `aws_db_instance` (`password`) or `random_password` (`result`), `terraform plan` rejects the output in a root module with "Output refers to sensitive values" unless the output is marked `sensitive = true`. In a child module no error is raised and the sensitive attributes stay marked sensitive for the caller.
 - The object is written to the state of every configuration that outputs it. Do not export resources that hold secrets (see `output-no-secrets`).
 

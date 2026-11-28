@@ -54,7 +54,7 @@ resource "kubernetes_config_map_v1" "config" {
 - Terraform does not parse the document. A syntax error is reported only if the provider validates that argument, otherwise by the remote API during apply or by the application that reads the file
 - Interpolated values are not escaped, so a quote, colon or newline in a variable breaks the document or changes its meaning
 - `terraform fmt` and editors cannot format or check the structure
-- Whitespace changes in the string show up as resource changes in the plan
+- Where the provider does not normalize the document (for example a ConfigMap value), whitespace changes in the string show up as resource changes in the plan
 
 ## Correct
 

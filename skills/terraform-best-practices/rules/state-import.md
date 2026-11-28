@@ -154,7 +154,7 @@ The ID does not match an existing object. Check the ID format in the provider do
 Error: Resource already managed by Terraform
 ```
 
-The address is already in state (OpenTofu: `Resource already managed by OpenTofu`). Check with `terraform state list`.
+The address is already in state (OpenTofu: `Resource already managed by OpenTofu`). Only the `terraform import` command reports this. An `import` block whose `to` address is already in state is skipped without an error, also when its `id` differs from the managed object. Check with `terraform state list`.
 
 ### Post-Import Checklist
 
@@ -162,7 +162,7 @@ The address is already in state (OpenTofu: `Resource already managed by OpenTofu
 - [ ] Generated configuration is refactored (no hardcoded IDs where references exist)
 - [ ] Sensitive values are not hardcoded in the configuration
 - [ ] Tags and naming conventions applied
-- [ ] `import` blocks removed
+- [ ] `import` blocks removed or kept deliberately as a record
 - [ ] Team notified of newly managed resources
 
 ### Preventing Accidental Destruction

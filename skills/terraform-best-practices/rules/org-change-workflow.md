@@ -130,6 +130,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
+          version: v0.76.2   # Trivy release that the action installs
           scan-ref: .
           severity: HIGH,CRITICAL
           exit-code: '1'
@@ -226,10 +227,12 @@ Notes on this workflow:
 
 - `permissions: id-token: write` is required for `role-to-assume`. Without it the OIDC token request fails.
 - `terraform_wrapper: false` makes `terraform show` write only the plan to `plan.txt`. The comment step reads that file; it does not depend on step outputs.
-- The plan role needs read access to the infrastructure and read/write access to the state lock. Only the apply role can change infrastructure, and its trust policy should accept only the subject of the `production` environment. See `security-credentials`.
+- The plan role needs read access to the infrastructure and read/write access to the state lock. Its trust policy must accept two subjects, because the `plan` job runs for pull requests and for pushes to `main`: `repo:myorg/myrepo:pull_request` and `repo:myorg/myrepo:ref:refs/heads/main` (use `StringEquals` with a list of both). Only the apply role can change infrastructure, and its trust policy accepts only `repo:myorg/myrepo:environment:production`. See `security-credentials` for both trust policies.
 - The reviewer of the `production` environment reads the plan in the log of the `plan` job of the same run. `apply` applies that exact file. If the state changed in between, Terraform rejects the plan as stale and the run must be repeated.
 - A saved plan contains resolved values in clear text, and everyone with read access to the repository can download workflow artifacts. Keep the retention short, and do not use this pattern in a public repository.
-- Enable "Require branches to be up to date before merging" on `main` so that the plan reviewed in the pull request matches the plan produced after the merge.
+- The plan artifact expires after one day. Approve within that time, or re-run the workflow to get a fresh plan. While a run waits for approval, later runs on `main` wait in the concurrency group.
+- Enable "Require branches to be up to date before merging" on `main` so that the plan reviewed in the pull request matches the plan produced after the merge. This setting needs required status checks. If the jobs of this workflow are required status checks, remove the `paths` filters, otherwise pull requests that change no Terraform file cannot be merged.
+- Pull requests from forks get a read-only token without OIDC: the `plan` job fails for them. Plan such changes from a branch in the repository.
 - For OpenTofu, replace the setup step with `opentofu/setup-opentofu@v2` (inputs `tofu_version` and `tofu_wrapper`) and call `tofu` instead of `terraform`.
 - A tag of a third-party action can be moved to another commit. In repositories with deploy credentials, pin third-party actions to the commit SHA of the release and let Dependabot or Renovate update it.
 
@@ -241,8 +244,9 @@ Notes on this workflow:
 # Assumptions:
 # - The root module is at the repository root and uses a remote backend (S3 here).
 # - .terraform.lock.hcl and prod.tfvars are committed.
-# - AWS_ROLE_ARN is a CI/CD variable that holds the ARN of an IAM role which
-#   trusts the GitLab OIDC provider. AWS_REGION is set as a CI/CD variable too.
+# - AWS_PLAN_ROLE_ARN and AWS_APPLY_ROLE_ARN are CI/CD variables that hold the
+#   ARNs of two IAM roles which trust the GitLab OIDC provider. AWS_REGION is
+#   set as a CI/CD variable too.
 # - "production" is a protected environment.
 stages:
   - validate
@@ -251,7 +255,7 @@ stages:
 
 default:
   image:
-    name: hashicorp/terraform:1.17
+    name: hashicorp/terraform:1.17.2
     entrypoint: [""]   # the image's entrypoint is "terraform"; GitLab needs a shell
 
 variables:
@@ -290,6 +294,8 @@ scan:
 plan:
   stage: plan
   extends: .aws_oidc
+  variables:
+    AWS_ROLE_ARN: $AWS_PLAN_ROLE_ARN   # read-only role
   script:
     - terraform plan -input=false -var-file=prod.tfvars -out=plan.cache
   artifacts:
@@ -305,6 +311,8 @@ apply:
   stage: apply
   extends: .aws_oidc
   needs: [plan]   # downloads plan.cache from the plan job of the same pipeline
+  variables:
+    AWS_ROLE_ARN: $AWS_APPLY_ROLE_ARN   # the only role that can change infrastructure
   script:
     - terraform apply -input=false plan.cache
   environment:
@@ -316,6 +324,8 @@ apply:
 ```
 
 `plan` runs in merge request pipelines and on the default branch. `apply` exists only on the default branch, so the `plan.cache` it applies always comes from the same pipeline. The AWS provider and the S3 backend read `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` from the environment and assume the role with the ID token.
+
+Each job sets `AWS_ROLE_ARN` to its own role. The subject of the ID token is `project_path:mygroup/myproject:ref_type:branch:ref:<branch>`. The apply role's trust policy accepts only `project_path:mygroup/myproject:ref_type:branch:ref:main`. The plan role is read-only (plus read/write access to the state lock) and can accept any branch of the project. With one shared role, everyone who can push a branch could change `.gitlab-ci.yml` and apply with it: the protected environment protects the job, not the role.
 
 ### Atlantis
 

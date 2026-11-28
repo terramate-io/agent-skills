@@ -106,7 +106,8 @@ resource "aws_iam_role" "github_actions_deploy" {
   })
 }
 
-# Plan role: pull request runs, attach read-only permissions only
+# Plan role: plan jobs for pull requests and for pushes to main,
+# attach read-only permissions only
 resource "aws_iam_role" "github_actions_plan" {
   name = "GitHubActionsPlan"
 
@@ -121,13 +122,18 @@ resource "aws_iam_role" "github_actions_plan" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:myorg/myrepo:pull_request"
+          "token.actions.githubusercontent.com:sub" = [
+            "repo:myorg/myrepo:pull_request",
+            "repo:myorg/myrepo:ref:refs/heads/main",
+          ]
         }
       }
     }]
   })
 }
 ```
+
+The plan role accepts two subjects because the `plan` job of the workflow in `org-change-workflow` runs for pull requests and again for pushes to `main`, and a job without an environment gets `...:pull_request` in the first case and `...:ref:refs/heads/main` in the second.
 
 The format of the `sub` claim depends on the repository:
 
@@ -136,7 +142,7 @@ The format of the `sub` claim depends on the repository:
 - GitHub Enterprise Server uses the name format only.
 - Organization and repository administrators can customize which claims the subject contains. Check the claim your workflow sends before writing the condition.
 
-The subject is `...:pull_request` only for jobs that are triggered by a pull request event and do not reference an environment. A job that references an environment always gets `...:environment:<name>`.
+The subject is `...:pull_request` only for jobs that are triggered by a pull request event and do not reference an environment. A job that is triggered by a push to a branch and does not reference an environment gets `...:ref:refs/heads/<branch>`. A job that references an environment always gets `...:environment:<name>`.
 
 ### Option 2: Instance/Workload Identity
 
@@ -221,21 +227,59 @@ provider "aws" {
 
 ### Never Commit Credentials
 
+The `.gitignore` is the same as in `org-version-control`:
+
 ```text
-# .gitignore
-*.auto.tfvars
+# Local .terraform directories
+**/.terraform/*
+
+# State files and the local state lock
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+
+# Saved plan files and their text or JSON renderings
+# (contain resolved values, including secrets)
+tfplan
+*.tfplan
+tfplan.json
+*.tfplan.json
+plan.cache
+plan.txt
+
+# Debug logs and pulled state (can contain secrets)
+*.log
+state.json
+
+# Override files
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# CLI config files
+.terraformrc
+terraform.rc
+
+# Variable files that Terraform loads automatically, and local secret files.
+# Per-environment files such as dev.tfvars and prod.tfvars are committed.
 terraform.tfvars
+terraform.tfvars.json
+*.auto.tfvars
+*.auto.tfvars.json
 secret*.tfvars
+
+# Credentials and keys
 .env
 .env.*
 credentials*
 *.pem
 *.key
-tfplan
-*.tfplan
+
+# Do NOT ignore .terraform.lock.hcl: the lock file is committed.
 ```
 
-Commit per-environment tfvars files that hold no secrets (`dev.tfvars`, `prod.tfvars`). Never put secrets in tfvars files. Saved plan files contain the values of all variables and resources, so do not commit them either.
+Commit per-environment tfvars files that hold no secrets (`dev.tfvars`, `prod.tfvars`). Never put secrets in tfvars files. Saved plan files, their JSON or text renderings, debug logs and pulled state contain the values of variables and resources, so do not commit them either.
 
 ## Additional Context
 
