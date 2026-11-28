@@ -19,8 +19,8 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
       - run: curl -sL https://example.com/install-terramate.sh | sh
       - run: terramate run --changed -- terraform init
       - run: terramate run --changed -- terraform plan
@@ -52,7 +52,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.head_ref }}
           fetch-depth: 0
@@ -61,9 +61,9 @@ jobs:
         uses: terramate-io/terramate-action@v3
 
       - name: Install Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
         with:
-          terraform_version: 1.12.2
+          terraform_version: 1.17.2
           terraform_wrapper: false
 
       - name: List changed stacks
@@ -72,7 +72,7 @@ jobs:
 
       - name: Configure AWS credentials via OIDC
         if: steps.list.outputs.stdout
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: CHANGEME_AWS_REGION
           role-to-assume: CHANGEME_IAM_ROLE_ARN
@@ -111,16 +111,17 @@ Permissions:
 - `id-token: write` issues the OIDC token used for the cloud provider and for Terramate Cloud
 - `contents: read` checks out the code
 - `pull-requests: read` and `checks: read` let the CLI collect pull request and workflow metadata when it syncs. The preview workflow uses `pull-requests: write`
-- Without Terramate Cloud, `id-token: write` and `contents: read` are enough
+- Without Terramate Cloud, `id-token: write` and `contents: read` are enough, plus `pull-requests: write` in the preview workflow if it posts the plan as a comment
 
 Conventions:
-- Set `terraform_wrapper: false` on `hashicorp/setup-terraform` and `tofu_wrapper: false` on `opentofu/setup-opentofu`.
+- Commit a `.gitignore` that covers everything the pipeline creates: `.terraform/`, `*.tfplan` and `*.otplan`. Commit `.terraform.lock.hcl`. `terramate run` refuses to start with `repository has untracked files` when a previous step left untracked files behind, and untracked files also mark their stack as changed. Do not work around this with `--disable-safeguards`.
+- Set `terraform_wrapper: false` on `hashicorp/setup-terraform@v4` and `tofu_wrapper: false` on `opentofu/setup-opentofu@v2`.
 - Pass `GITHUB_TOKEN: ${{ github.token }}` as `env` to every step that uses `--sync-preview`, `--sync-deployment` or `--sync-drift-status`.
 - Run `terraform init` with `--parallel 1`, as the blueprints do. Validate, plan and apply can use a higher value.
 - Guard every step after the list step with `if: steps.list.outputs.stdout`. Scheduled drift checks run on all stacks and skip the list step.
 - Configure the GitHub trust in the Terramate Cloud organization settings and install the Terramate App for GitHub for rendered plan previews.
 - The blueprints deploy when a pull request is merged into `main`. Use one workflow file each for preview, deployment and drift detection.
-- For Google Cloud use `google-github-actions/auth@v2` with a workload identity provider, for Azure use `azure/login@v2`.
+- For Google Cloud use `google-github-actions/auth@v3` with a workload identity provider, for Azure use `azure/login@v3`.
 
 ## References
 

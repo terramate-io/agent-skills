@@ -21,9 +21,9 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: terramate-io/terramate-action@v3
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
       - run: terramate run -- terraform init
       - run: terramate run --parallel 10 --continue-on-error -- terraform apply -auto-approve
 ```
@@ -44,6 +44,7 @@ on:
 concurrency:
   group: deploy-main
   cancel-in-progress: false
+  queue: max
 
 jobs:
   deploy:
@@ -58,17 +59,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Install Terramate
-        uses: terramate-io/terramate-action@v3
+        uses: terramate-io/terramate-action@v3 # reads the version from .tool-versions, see cicd-github-actions
 
       - name: Install Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
         with:
-          terraform_version: 1.12.2
+          terraform_version: 1.17.2
           terraform_wrapper: false
 
       - name: List changed stacks
@@ -77,7 +78,7 @@ jobs:
 
       - name: Configure AWS credentials via OIDC
         if: steps.list.outputs.stdout
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: CHANGEME_AWS_REGION
           role-to-assume: CHANGEME_IAM_ROLE_ARN
@@ -132,7 +133,7 @@ jobs:
 **Benefits:**
 - Only stacks changed by the merge are deployed. On `main`, changes are computed against the previous commit
 - The applied plan file is the one synchronized, so Terramate Cloud shows the exact resource changes
-- Deployments queue instead of overlapping
+- Deployments queue instead of overlapping, and `queue: max` keeps every pending deployment
 - The drift check runs even when the apply failed and records what was actually applied
 - A failed deployment raises an alert for the pull request author and approvers
 
@@ -159,10 +160,13 @@ terramate run --parallel 5 --changed --sync-deployment --terraform-plan-file=out
 Guidance:
 - Deploy on merge to `main`. Review happens in the pull request through the preview workflow, see `cicd-preview-workflows`.
 - Set `cancel-in-progress: false` for deployments. Cancelling a running apply can leave a stack partially applied.
+- Set `queue: max`. Without it GitHub keeps only one pending run per concurrency group and cancels older pending deployments. Their stacks are then never applied, because each run only deploys the stacks changed by its own commit.
+- On `main`, changes are computed against `HEAD^`. Use squash or merge commits so that one merge is one commit on `main`. If a push can contain several commits, pass `--git-change-base ${{ github.event.before }}` to the list, init, plan, apply and drift steps.
 - Synchronize deployments to every environment, so history and failure notifications are complete.
 - To redeploy a stack whose deployment failed, mark it as changed with `terramate trigger <stack-path>` or `terramate trigger --status=failed`, commit the trigger file and merge it.
 - Add `--include-all-dependents` when stacks that depend on a changed stack must be redeployed too. This requires Terramate 0.15.0 or later.
 - Destroying stacks needs reverse order: `terramate run --reverse -- terraform destroy`.
+- `terramate run` refuses to start with `repository has untracked files` when an earlier step left files behind. The `.gitignore` conventions are in `cicd-github-actions`.
 - Scheduled drift detection lives in its own workflow, see `cloud-drift-management`. Shared setup is explained in `cicd-github-actions`.
 
 ## References

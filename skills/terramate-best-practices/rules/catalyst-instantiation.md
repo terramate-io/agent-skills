@@ -79,19 +79,19 @@ Creating instances:
 - Run `terramate generate --detailed-exit-code` in CI. Exit code 2 means an instance changed without regenerating.
 
 Instance rules:
-- `metadata.name` must start with a lowercase letter and contain only lowercase letters, digits, `-` and `_`.
+- `metadata.name` must start with a lowercase letter, end with a lowercase letter or digit, and contain only lowercase letters, digits, `-` and `_`. The label of an HCL `bundle` block is not validated, so follow the same rule there. Two instances with the same name fail with `is already defined`.
 - Set a `uuid` and never change it. Bundles read it as `bundle.uuid`, typically for resource tags. It is `null` when omitted.
 - `source` is a path from the repository root starting with `/`, or a remote source such as `github.com/acme/infra-catalog//bundles/example.com/s3-bucket/v1?ref=v1.2.0`. Relative paths are rejected with `invalid source string`.
 - A missing required input fails with `input 'name' is neither provided, nor has a default`. A value of the wrong type fails as well.
-- Unknown input names are ignored without a warning. A misspelled optional input silently falls back to its default, so compare the generated code with the intent.
+- Unknown input names are ignored without a warning in `spec.inputs` (YAML) and in the `inputs = { }` attribute (HCL). A misspelled optional input silently falls back to its default there, so compare the generated code with the intent. Per-environment inputs and the HCL `inputs { }` block form reject them with `unknown input '<name>' in inputs block`.
 - Two instances of one bundle must not resolve to the same alias or stack path. Terramate does not report the collision and only one of them takes effect.
 
 Environments:
 - Shared values go in `spec.inputs`. Per-environment overrides go under `environments.<id>.inputs`. An environment without overrides is written as `{}`.
-- Every environment id must match an `environment` block in the repository, and the bundle must declare an `environments` block (see `catalyst-bundles`).
+- Every environment id must match an `environment` block in the repository, and the bundle must declare `environments { required = true }` (see `catalyst-bundles`).
 - Keys placed directly under an environment are rejected with `unexpected attribute`. Only `inputs` and `source` are allowed there.
 
-HCL instances are equivalent. When `environment` blocks are present, shared values must use the `inputs = { }` attribute. A top-level `inputs { }` block is then not applied to the environments.
+HCL instances are equivalent. When `environment` blocks are present, shared values must use the `inputs = { }` attribute. A top-level `inputs { }` block is then not applied to the environments. Inside an `environment` block only the block form `inputs { }` is valid.
 
 ```hcl
 # config/buckets/acme-app-logs.tm.hcl

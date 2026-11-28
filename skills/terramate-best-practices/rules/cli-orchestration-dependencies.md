@@ -84,7 +84,7 @@ terramate run -C stacks/prod --reverse -- terraform destroy
 
 - Nested stacks are ordered implicitly: a parent stack runs before its child stacks. `stacks/prod/eks/addons` needs no `after` to run after `stacks/prod/eks`
 - `after` and `before` accept project-absolute paths (`/stacks/prod/vpc`), paths relative to the stack (`../vpc`), directories (all stacks below them) and tag filters (`tag:prod:networking`, where `:` is AND and `,` is OR)
-- Prefer tag filters over paths
+- Prefer tag filters over paths. A tag filter that matches no stack is not reported and a path that does not exist only produces a warning, so check the result with `terramate list --run-order` after every change
 - Ordering only sorts the stacks that are already selected. It never adds a stack to a run. With `--changed`, an unchanged `prod-vpc` is not executed just because `prod-eks` lists it in `after`
 
 ### Forced execution: `wants` and `wanted_by`
@@ -130,7 +130,9 @@ They ignore `after`, `before`, `wants`, `wanted_by` and Terragrunt `dependencies
 Only one `--only-*` flag can be used per command. `--include-output-dependencies` and `--only-output-dependencies` are deprecated in favor of these flags.
 
 ```hcl
-# stacks/prod/eks/inputs.tm.hcl (outputs sharing, requires experiments = ["outputs-sharing"])
+# stacks/prod/eks/inputs.tm.hcl
+# Outputs sharing requires experiments = ["outputs-sharing"], a sharing_backend "default"
+# block visible to both stacks, and a matching output "vpc_id" block in prod-vpc.
 input "vpc_id" {
   backend       = "default"
   from_stack_id = "prod-vpc"

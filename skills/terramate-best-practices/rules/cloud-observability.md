@@ -76,7 +76,7 @@ Status filter values:
 |------|--------|
 | `--status` | `ok`, `drifted`, `failed`, `healthy`, `unhealthy` |
 | `--deployment-status` | `ok`, `pending`, `running`, `failed`, `canceled`, `healthy`, `unhealthy` |
-| `--drift-status` | `ok`, `drifted`, `failed`, `running`, `healthy`, `unhealthy` |
+| `--drift-status` | `ok`, `unknown`, `drifted`, `failed`, `running`, `healthy`, `unhealthy` |
 
 `unhealthy` matches any undesirable state. The filters are available on `terramate list`, `terramate run`, `terramate script run` and `terramate trigger`, and they need a Terramate Cloud credential.
 
@@ -91,7 +91,7 @@ script "terraform" "deploy" {
   job {
     commands = [
       ["terraform", "init", "-lock-timeout=5m"],
-      ["terraform", "plan", "-out", "out.tfplan", "-lock=false"],
+      ["terraform", "plan", "-out", "out.tfplan", "-lock-timeout=5m"],
       ["terraform", "apply", "-input=false", "-auto-approve", "-lock-timeout=5m", "out.tfplan", {
         sync_deployment     = true
         terraform_plan_file = "out.tfplan"

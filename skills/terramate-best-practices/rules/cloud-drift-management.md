@@ -50,21 +50,21 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Install Terramate
-        uses: terramate-io/terramate-action@v3
+        uses: terramate-io/terramate-action@v3 # reads the version from .tool-versions, see cicd-github-actions
 
       - name: Install Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
         with:
-          terraform_version: 1.12.2
+          terraform_version: 1.17.2
           terraform_wrapper: false
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: CHANGEME_AWS_REGION
           role-to-assume: CHANGEME_IAM_ROLE_ARN
@@ -135,6 +135,7 @@ Guidance:
 - Run the initial drift check before enabling Slack notifications. A notification is sent for each stack that newly drifts.
 - `terramate run` and `terramate script run` send the command logs of drift checks to Terramate Cloud. This requires Terramate 0.15.0 or later.
 - In a script, set `sync_drift_status = true` and `terraform_plan_file` on the plan command instead of passing flags.
+- `terramate run` refuses to start with `repository has untracked files` when an earlier step left files behind. The `.gitignore` conventions are in `cicd-github-actions`.
 - Disable the wrapper of `hashicorp/setup-terraform` and `opentofu/setup-opentofu`. It hides the detailed exit code.
 
 ## References

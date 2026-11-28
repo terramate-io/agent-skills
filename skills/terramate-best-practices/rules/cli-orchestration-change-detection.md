@@ -88,7 +88,7 @@ stacks/prod/vpc - stack changed because "../../../modules/vpc" changed because m
 
 ### Base reference
 
-Changes are computed with `git diff` against a base ref. On a feature branch the default is the remote default branch (`origin/main`). On the default branch it is `HEAD^`, which compares against the previous commit and fits merge commits created by pull requests. With Terramate 0.15.5 or later, a branch that is behind the default branch is compared against the `git merge-base` instead of the tip of the default branch.
+Changes are computed with `git diff` against a base ref. On a feature branch the default is the remote default branch (`origin/main`). On the default branch it is `HEAD^`, which compares against the previous commit and fits merge commits created by pull requests. With Terramate 0.15.5 or later, a branch that is behind the default branch is compared against the `git merge-base` instead of the tip of the default branch. A `run` on such a branch is still stopped by the `git-out-of-sync` safeguard unless that safeguard is disabled.
 
 Override the base with `-B`/`--git-change-base` when the defaults do not fit, for example after a rebase or squash merge of several commits:
 
@@ -100,7 +100,7 @@ In CI, fetch enough history for the base ref to exist (`fetch-depth: 0` in `acti
 
 ### Triggers
 
-`terramate trigger` writes a file below `/.tmtriggers`. It only takes effect once committed. Do not add `.tmtriggers` to `.gitignore`.
+`terramate trigger` writes a file below `/.tmtriggers`. Commit the trigger file so CI and other checkouts see it. Locally an uncommitted trigger already takes effect, because untracked files count as changes by default (Terramate 0.11.0 or later). Do not add `.tmtriggers` to `.gitignore`.
 
 ```bash
 terramate trigger stacks/prod/rds                        # mark one stack as changed (--change is the default)
@@ -127,7 +127,7 @@ terramate {
 }
 ```
 
-Override per invocation with `--enable-change-detection` and `--disable-change-detection`, which accept `git-untracked` and `git-uncommitted`. Turning both off in CI configuration is unnecessary because CI checkouts are clean.
+Override per invocation with `--enable-change-detection` and `--disable-change-detection`, which accept `git-untracked` and `git-uncommitted`. CI checkouts start clean, but files written by earlier steps (plan files, `.terraform.lock.hcl` when it is not committed) are untracked and mark their stack as changed. Add them to `.gitignore`, commit the lock files, or pass `--disable-change-detection=git-untracked,git-uncommitted` in CI.
 
 ### Related selections
 

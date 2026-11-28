@@ -58,8 +58,8 @@ stack {
 # AND: stacks tagged prod and networking
 terramate list --tags prod:networking
 
-# OR: stacks tagged kubernetes or dev
-terramate list --tags kubernetes,dev
+# OR: stacks tagged kubernetes or networking
+terramate list --tags kubernetes,networking
 
 # Exclude: stacks not tagged prod
 terramate list --no-tags prod
@@ -80,10 +80,11 @@ Tag filter syntax:
 - `:` is AND, `,` is OR. `--tags app:k8s,app:nomad` selects stacks with `app` and `k8s`, or `app` and `nomad`.
 - No grouping with parentheses.
 - `--no-tags` supports only `,` (OR): `--no-tags a,b` drops stacks tagged `a` or `b`.
-- `--tags` and `--no-tags` work on `list`, `run`, `script run`, `generate` and `debug show` commands, and combine with `--changed` and `-C <dir>`.
+- `--tags` and `--no-tags` work on `list`, `run`, `script run` and `debug show` commands, and combine with `--changed` and `-C <dir>`.
+- `terramate generate` ignores tag filters and always generates for every stack below the working directory. Scope it with `-C <dir>`.
 
 Tag rules:
-- Lowercase letters, digits, `-`, `_`, `.` and `/`. Must start with a lowercase letter or digit. `"Prod"` is rejected.
+- Lowercase letters, digits, `-`, `_`, `.` and `/`. Must start and end with a lowercase letter or digit. `"Prod"` and `"prod_"` are rejected.
 - Pick a small fixed vocabulary per dimension: environment (`dev`, `prod`), layer (`networking`, `kubernetes`, `data`), provider (`aws`).
 - Add a tag only when you filter or order by it. Tags nobody selects on are noise.
 
@@ -116,7 +117,7 @@ Id rules:
 - `terramate create` generates a UUIDv4. `terramate create --ensure-stack-ids` fills in missing ids.
 - Never change an id after it is committed.
 
-Stack metadata is read in Terramate configuration through the `terramate.stack.*` variables. See `cli-config-metadata`. These variables are not available in hand-written `.tf` files.
+Stack metadata is read in Terramate configuration through the `terramate.stack.*` variables. See `cli-config-metadata`. `before`, `after`, `wants` and `wanted_by` are printed by `debug show metadata` only. They cannot be read as `terramate.stack.*` in configuration. These variables are not available in hand-written `.tf` files.
 
 ## References
 

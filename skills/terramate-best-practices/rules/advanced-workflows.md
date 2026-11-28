@@ -70,7 +70,7 @@ script "deploy" {
     commands = [
       [global.tf_bin, "init", "-lock-timeout=5m"],
       [global.tf_bin, "validate"],
-      [global.tf_bin, "plan", "-out", let.plan_file, "-lock=false"],
+      [global.tf_bin, "plan", "-out", let.plan_file, "-lock-timeout=5m"],
     ]
   }
 
@@ -173,7 +173,7 @@ Dry-run output shows the evaluated commands per stack:
 ```text
 /stacks/prod/vpc (script:0 job:0.0)> tofu init -lock-timeout=5m
 /stacks/prod/vpc (script:0 job:0.1)> tofu validate
-/stacks/prod/vpc (script:0 job:0.2)> tofu plan -out out.tfplan -lock=false
+/stacks/prod/vpc (script:0 job:0.2)> tofu plan -out out.tfplan -lock-timeout=5m
 /stacks/prod/vpc (script:0 job:1.0)> tofu apply -input=false -auto-approve -lock-timeout=5m out.tfplan
 ```
 

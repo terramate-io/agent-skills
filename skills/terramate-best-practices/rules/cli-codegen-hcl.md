@@ -12,7 +12,7 @@ Backend, version and other boilerplate Terraform configuration is identical in e
 ```hcl
 # stacks/prod/vpc/backend.tf (hand-written, copied into every stack)
 terraform {
-  required_version = "~> 1.9"
+  required_version = "~> 1.10"
 
   backend "s3" {
     bucket = "acme-terraform-state"
@@ -42,7 +42,7 @@ terraform {
 ```hcl
 # config.tm.hcl (project root)
 globals "terraform" {
-  version = "~> 1.9"
+  version = "~> 1.10"
 }
 
 globals "terraform" "backend" {
@@ -89,7 +89,7 @@ Result for the stack with `id = "3271f37c-0e08-4b59-b205-0ee61082ff26"`:
 // TERRAMATE: GENERATED AUTOMATICALLY DO NOT EDIT
 
 terraform {
-  required_version = "~> 1.9"
+  required_version = "~> 1.10"
   backend "s3" {
     bucket       = "acme-terraform-state"
     encrypt      = true
@@ -151,7 +151,7 @@ generate_hcl "_terramate_generated_locals.tf" {
 
 - `stack_filter` accepts `project_paths` and `repository_paths` with `*` and `**` globs. It takes no variables or functions.
 - `condition` accepts any boolean expression. When it is `false` the file is not generated, and a previously generated file is deleted.
-- `inherit = false` only has an effect when the block is declared inside a stack directory.
+- Declare a block with `inherit = false` inside a stack directory. It then generates for that stack only, not for its child stacks. Declared in a directory that is not a stack, it generates nothing.
 
 Working with generated files:
 - Never edit a file that starts with `// TERRAMATE: GENERATED AUTOMATICALLY DO NOT EDIT`. Change the `generate_hcl` block or the globals, then run `terramate generate`.

@@ -94,7 +94,7 @@ These hold for every rule and are the most common sources of invalid Terramate c
 - Stack metadata is read from variables such as `terramate.stack.id`, `terramate.stack.name`, `terramate.stack.tags` and `terramate.stack.path.relative`. There is no metadata function.
 - The `stack` block accepts `id`, `name`, `description`, `tags`, `after`, `before`, `wants`, `wanted_by` and `watch`. Reruns of unchanged stacks use the `terramate trigger` command.
 - Generated files are written into the stack directory and committed. Never edit them. Change the Terramate configuration and run `terramate generate`.
-- Data reaches Terramate Cloud only through `terramate run` or `terramate script run` with `--sync-preview`, `--sync-deployment` or `--sync-drift-status`.
+- Data reaches Terramate Cloud only through `terramate run` with `--sync-preview`, `--sync-deployment` or `--sync-drift-status`, or through `terramate script run` on a script whose command sets `sync_preview`, `sync_deployment` or `sync_drift_status`.
 - Check work with `terramate fmt --detailed-exit-code`, `terramate generate`, `terramate list` and `terramate run --dry-run -- <command>` before proposing it.
 
 ## Compatibility

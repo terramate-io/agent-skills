@@ -140,8 +140,8 @@ module "s3_bucket" {
 Metadata and inputs:
 - `class`, `version` and `name` are required in `define component metadata`. `description` and `technologies` are optional.
 - An input without `default` is required. A missing value fails generation with `input 'name' is neither provided, nor has a default`.
-- Read values as `component.input.<name>.value`. Keep component code dependent on its own inputs only, and let the bundle pass values through the `inputs` of its `component` block. A component that reads `bundle.*` cannot be used outside that bundle.
-- Supported types are `string`, `number`, `bool`, `any`, `list(<type>)`, `map(<type>)` and `object`. The Terraform form `object({ fifo = bool })` is rejected. Describe object fields with `attribute` blocks instead:
+- Read values as `component.input.<name>.value`. Keep component code dependent on its own inputs only, and let the bundle pass values through the `inputs` of its `component` block. A component that reads `bundle.*` breaks silently outside a bundle: the expression is copied unevaluated into the generated file (`bucket = bundle.uuid`) and only Terraform reports the error.
+- Supported types are `string`, `number`, `bool`, `any`, `list(<type>)`, `set(<type>)`, `map(<type>)`, `tuple(<type>, ...)` and `object`. `list` and `map` need an element type. The Terraform form `object({ fifo = bool })` is rejected. Describe object fields with `attribute` blocks instead:
 
 ```hcl
 # components/example.com/aws-sns-topic/v1/inputs.tm.hcl
@@ -176,7 +176,7 @@ terramate component create modules/sns-topic
 ```
 
 - The command needs a git remote named `origin`.
-- Review the result before use. Set `class` to a namespaced, versioned value, rename the generated `module "name"` label, and replace the generated `source` with `tm_source(".")` or a pinned remote source.
+- Review the result before use. Set `class` to a namespaced, versioned value, rename the generated `module "name"` label, replace the generated `source` (`//modules/...`) with `tm_source(".")` or a pinned remote source, and rewrite every `object({...})`, `optional(...)` or other Terraform-only type to `object` plus `attribute` blocks. The generated component does not pass `terramate generate` until then.
 
 ## References
 

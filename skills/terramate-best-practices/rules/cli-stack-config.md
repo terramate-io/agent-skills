@@ -72,7 +72,7 @@ Attributes of the `stack` block (all optional):
 | `id` | Unique identifier. Letters, digits, `-` and `_`, at most 64 characters, case insensitive, unique in the project. Required for Terramate Cloud. |
 | `name` | Human-readable name. Defaults to the directory basename. |
 | `description` | Free text. Empty when not set. |
-| `tags` | List of tags. Lowercase letters, digits, `-`, `_`, `.`, `/`. Must start with a lowercase letter or digit. |
+| `tags` | List of tags. Lowercase letters, digits, `-`, `_`, `.`, `/`. Must start and end with a lowercase letter or digit. |
 | `after` | Run this stack after the listed stacks. |
 | `before` | Run this stack before the listed stacks. |
 | `wants` | Always run the listed stacks when this stack is selected. |
@@ -81,8 +81,9 @@ Attributes of the `stack` block (all optional):
 
 Rules:
 - `terramate create` writes a UUIDv4 as `id`. Pass `--id` to choose one. Run `terramate create --ensure-stack-ids` to add ids to stacks that have none.
-- Never change an `id` after it is committed. Duplicate ids fail every command with `duplicated ID found on stacks`.
+- Never change an `id` after it is committed. Duplicate ids fail `list`, `run` and `debug show` with `duplicated ID found on stacks`.
 - `after`, `before`, `wants` and `wanted_by` accept project-absolute paths (`/stacks/prod/vpc`), paths relative to the stack (`../vpc`), directories (all stacks below), and tag filters (`tag:prod:networking`). In a tag filter `:` means AND and `,` means OR.
+- A tag filter that matches no stack is not reported, and a path that does not exist only produces a warning. Check the result with `terramate list --run-order` after every change to `after` or `before`.
 - Parent stacks always run before their child stacks. Do not repeat that with `after`.
 - `after` and `before` only define order. They do not add stacks to the selection.
 - `wants` and `wanted_by` only add stacks to the selection. They do not define order. Treat them as a last resort because they widen every run.

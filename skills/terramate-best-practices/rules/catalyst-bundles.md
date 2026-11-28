@@ -115,7 +115,7 @@ define bundle stack "bucket" {
 }
 ```
 
-The environments the bundle can target are declared once at the repository root:
+The environments the bundle can target are declared in a file in the repository root directory. `environment` blocks in subdirectories are ignored:
 
 ```hcl
 # environments.tm.hcl
@@ -149,8 +149,8 @@ Structure:
 
 Inputs:
 - Give every input a `type` and a `description`. An input without `default` is required.
-- `terramate ui` only shows inputs that have a `prompt` block. The block accepts `text`, `options`, `multiselect` and `multiline`. The attribute form `prompt = "..."` is deprecated since Terramate 0.17.0 and prints a warning.
-- Mark inputs that feed the alias or a stack path as `immutable = true`. Changing them would move the instance to a new stack.
+- `terramate ui` only shows inputs that have a `prompt` block. The block accepts `text`, `options`, `multiselect`, `multiline` and `condition`. The attribute form `prompt = "..."` is deprecated since Terramate 0.17.0 and prints a warning.
+- Mark inputs that feed the alias or a stack path as `immutable = true`. Changing them would move the instance to a new stack. `immutable` is enforced by `terramate ui` only. Editing the value in the instance file is not blocked.
 - Types follow the same rules as component inputs, see `catalyst-components`.
 
 Stacks:
@@ -177,10 +177,10 @@ define bundle {
 - `type = bundle("<class>")` requires Terramate 0.17.0 or later, and `list(bundle("<class>"))` requires 0.17.3 or later. The instance supplies the alias of the referenced instance.
 - Read the referenced instance as `bundle.input.queue.value.alias`, `bundle.input.queue.value.input.<name>.value` and `bundle.input.queue.value.export.<name>.value`.
 - A reference is resolved inside the same environment. The referenced instance must exist in every environment of the referencing instance, otherwise generation fails with `could not be resolved - either missing, or circular dependency`.
-- Prefer a typed input over a `tm_bundle("<class>", "<alias>")` lookup, because the dependency is then explicit. Use `tm_bundles("<class>")` to list every instance of a class.
+- Prefer a typed input over a `tm_bundle("<class>", "<alias>")` lookup, because the dependency is then explicit. Use `tm_bundles("<class>")` to list the instances of a class in the current environment. `tm_bundle` returns `null` when nothing matches, so guard it with `tm_try`.
 
 Environments:
-- A bundle accepts environments only when it declares an `environments` block. With `required = true`, an instance without environments fails with `requires an environment but none was specified`.
+- A bundle accepts environments only when it declares `environments { required = true }`. Every instance of such a bundle must then list at least one environment, otherwise generation fails with `requires an environment but none was specified`. Without the block, or with `required = false`, an instance that sets environments fails with `does not support environments`.
 - Environment ids in instances must match an `environment` block. `promote_from` defines the promotion order used by `terramate ui`.
 
 Distribution:

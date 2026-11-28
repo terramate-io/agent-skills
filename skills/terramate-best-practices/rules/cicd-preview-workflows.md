@@ -19,11 +19,11 @@ jobs:
   preview:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: terramate-io/terramate-action@v3
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
       - run: terramate run -- terraform init
       - run: terramate run --sync-preview -- terraform plan
 ```
@@ -56,18 +56,18 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.head_ref }}
           fetch-depth: 0
 
       - name: Install Terramate
-        uses: terramate-io/terramate-action@v3
+        uses: terramate-io/terramate-action@v3 # reads the version from .tool-versions, see cicd-github-actions
 
       - name: Install Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
         with:
-          terraform_version: 1.12.2
+          terraform_version: 1.17.2
           terraform_wrapper: false
 
       - name: Check Terramate formatting
@@ -85,7 +85,7 @@ jobs:
 
       - name: Configure AWS credentials via OIDC
         if: steps.list.outputs.stdout
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: CHANGEME_AWS_REGION
           role-to-assume: CHANGEME_IAM_ROLE_ARN
@@ -138,7 +138,7 @@ How the preview reaches reviewers:
 - `GITHUB_TOKEN` lets the CLI attach pull request metadata to the preview.
 
 Checks before planning:
-- `terramate fmt --detailed-exit-code` exits `2` when it had to reformat a file, which fails the step. `terramate fmt --check` is deprecated and hidden from `terramate fmt --help`.
+- `terramate fmt --detailed-exit-code` reformats files and exits `2` when it changed one, which fails the step. `terramate fmt --check` only lists unformatted files and exits `1`. It still works but is hidden from `terramate fmt --help`.
 - `terramate generate --detailed-exit-code` exits `2` when generated files in the branch are out of date, which fails the step.
 - The safeguards of `terramate run` also refuse to run when generated code is outdated.
 
@@ -155,11 +155,12 @@ terramate run --parallel 5 --changed --sync-preview --terraform-plan-file=out.tf
 ```
 
 Guidance:
-- Keep the plan command identical to the one used for deployment, apart from `-lock=false`, so the preview shows what the merge will apply.
+- Keep the plan command identical to the one used for deployment, apart from `-lock=false` and `-detailed-exitcode`, so the preview shows what the merge will apply.
 - Add `--include-all-dependents` to the list and run steps when dependent stacks must be planned together with the changed ones. This requires Terramate 0.15.0 or later.
 - Use `--layer` when the same stack is planned more than once in a pull request, for example per workspace.
-- Synchronized previews are supported in GitHub Actions and GitLab CI/CD.
+- `--sync-preview` works only in GitHub Actions, GitLab CI/CD and Bitbucket Cloud Pipelines. Anywhere else the CLI warns and disables the sync.
 - Without Terramate Cloud, drop `--sync-preview` and the plan file flag, and publish `terraform show` output as a sticky pull request comment.
+- `terramate run` refuses to start with `repository has untracked files` when an earlier step left files behind. The `.gitignore` conventions are in `cicd-github-actions`.
 - The shared setup steps are explained in `cicd-github-actions`.
 
 ## References

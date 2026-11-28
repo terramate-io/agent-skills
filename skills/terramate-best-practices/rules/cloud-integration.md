@@ -15,7 +15,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: terramate-io/terramate-action@v3
       - run: terramate run --changed --sync-deployment -- terraform apply -auto-approve
         env:
@@ -29,7 +29,7 @@ stack {
 }
 ```
 
-**Problem:** A long-lived organization API key is stored as a secret although GitHub OIDC is available. No cloud organization is configured, so the CLI cannot select one for members of several organizations. The stack has no `id`, and every cloud sync feature fails on stacks without one. The checkout has no history, so `--changed` cannot compare against the base.
+**Problem:** A long-lived organization API key is stored as a secret although GitHub OIDC is available. No cloud organization is configured, so the CLI cannot select one for members of several organizations. The stack has no `id`. In CI this disables the sync with a warning and the apply runs unrecorded. Locally it is an error. The checkout has no history, so `--changed` cannot compare against the base.
 
 ## Correct
 
@@ -88,7 +88,7 @@ Credential detection order in the CLI:
 3. GitLab OIDC through an ID token named `TM_GITLAB_ID_TOKEN` with audience `api.terramate.io` (`us.api.terramate.io` for the US location)
 4. The user session written by `terramate cloud login` to `~/.terramate.d/credentials.tmrc.json`
 
-If none is found, cloud features are disabled and the wrapped command still runs.
+If none is found, the result depends on where the CLI runs. With the `CI` environment variable set, as in all common CI systems, the CLI prints the warning `disabling the cloud features` and still runs the wrapped command, unsynchronized. On a local machine the command fails before anything runs.
 
 Guidance:
 - For GitHub and GitLab OIDC, the organization must trust the repository. Configure the trust in the organization's general settings in Terramate Cloud.
@@ -97,8 +97,8 @@ Guidance:
 - `TM_CLOUD_ORGANIZATION` overrides `terramate.config.cloud.organization`. The `cloud_organization` input of `terramate-io/terramate-action` sets this variable.
 - Expose `GITHUB_TOKEN` to commands that sync, so the CLI can attach pull request and commit metadata.
 - Stack ids are case-insensitive and must be unique in the repository. `terramate create` generates a UUID for new stacks.
-- If Terramate Cloud cannot be reached, the command still runs and the CLI prints a warning. Check `terramate cloud info` first when data is missing.
-- Data reaches Terramate Cloud through `terramate run --sync-deployment`, `--sync-preview` and `--sync-drift-status`. There is no separate upload command.
+- In CI, a Terramate Cloud problem (unreachable API, missing credential, a stack without `id`) does not fail the job. The CLI warns `disabling the cloud features` and runs the command without syncing. Search the job log for that warning when data is missing. Locally the same problems are errors, and `terramate cloud info` shows the session.
+- Data reaches Terramate Cloud through `terramate run --sync-deployment`, `--sync-preview` and `--sync-drift-status`, or through the matching `sync_*` command options in a script. There is no separate upload command.
 
 ## References
 

@@ -22,7 +22,7 @@ terramate run terraform apply -auto-approve
 terramate run -X -- terraform apply -auto-approve
 ```
 
-**Problem:** The shell loop ignores `after`/`before` ordering and stops validating that generated code is current. The unscoped run touches every environment. `-X` (`--disable-safeguards=all`) lets a run proceed with uncommitted files, a branch that is behind the remote, and outdated generated code. Without `--`, flags that follow the command can be confused with Terramate flags.
+**Problem:** The shell loop ignores `after`/`before` ordering and stops validating that generated code is current. The unscoped run touches every environment. `-X` (`--disable-safeguards=all`) lets a run proceed with uncommitted files, a branch that is behind the remote, and outdated generated code. Omitting `--` is not a parsing error (everything after the first command word is passed through to the command), but it hides where Terramate flags end.
 
 ## Correct
 
@@ -65,7 +65,7 @@ terramate run -C stacks/staging --reverse -- terraform destroy
 
 ### Failure handling
 
-By default a run stops at the first stack whose command fails. Use `--continue-on-error` for read-only commands such as `plan` or `validate` where a full picture is more useful than an early stop. Terramate still exits with a non-zero status if any stack failed.
+By default a run stops at the first stack whose command fails. Use `--continue-on-error` for read-only commands such as `plan` or `validate` where a full picture is more useful than an early stop. Terramate still exits with a non-zero status if any stack failed. Stacks ordered after a failed stack are not skipped, so never use `--continue-on-error` with `apply` or `destroy`.
 
 ```bash
 terramate run --changed --continue-on-error -- terraform validate

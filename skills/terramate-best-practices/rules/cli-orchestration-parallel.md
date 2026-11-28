@@ -70,7 +70,7 @@ Terramate only knows about relationships that are declared: parent stacks run be
 
 ### Failure behavior
 
-Without `--continue-on-error`, the run is aborted when a command fails. With it, the remaining stacks still run and the command exits non-zero at the end. Combine both for plans:
+Without `--continue-on-error`, the run is aborted when a command fails. With it, the remaining stacks still run, including stacks ordered after the failed one, and the command exits non-zero at the end. Never use it with `apply` or `destroy`. Combine both for plans:
 
 ```bash
 terramate run --changed --parallel 5 --continue-on-error -- terraform plan -lock=false
