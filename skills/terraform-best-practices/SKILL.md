@@ -4,7 +4,7 @@ description: Terraform and Infrastructure as Code optimization guidelines from T
 license: MIT
 metadata:
   author: terramate
-  version: "1.1.0"
+  version: "1.1.1"
 ---
 
 # Terraform Best Practices
@@ -122,7 +122,3 @@ Each rule file contains:
 - Incorrect example
 - Correct code example with explanation
 - Additional context and references
-
-## Full Compiled Document
-
-For the complete guide with all rules expanded: `AGENTS.md`

@@ -4,7 +4,7 @@ description: Terramate CLI, Cloud, and Catalyst best practices and usage guides.
 license: MIT
 metadata:
   author: terramate
-  version: "1.1.0"
+  version: "1.1.1"
 ---
 
 # Terramate Best Practices
@@ -118,7 +118,3 @@ Each rule file contains:
 - Incorrect/anti-pattern example with explanation
 - Correct/best practice example with explanation
 - Additional context and references
-
-## Full Compiled Document
-
-For the complete guide with all rules expanded: `AGENTS.md`
