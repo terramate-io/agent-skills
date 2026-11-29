@@ -345,7 +345,7 @@ apply:
 
 `plan` runs in merge request pipelines and on the default branch. `apply` exists only on the default branch, so the `plan.cache` it applies always comes from the same pipeline. The AWS provider and the S3 backend read `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` from the environment and assume the role with the ID token.
 
-Each job sets `AWS_ROLE_ARN` to its own role. The subject of the ID token is `project_path:mygroup/myproject:ref_type:branch:ref:<branch>`. The apply role's trust policy accepts only `project_path:mygroup/myproject:ref_type:branch:ref:main`. The plan role is read-only (plus read/write access to the state lock) and can accept any branch of the project. With one shared role, everyone who can push a branch could change `.gitlab-ci.yml` and apply with it: the protected environment protects the job, not the role.
+Each job sets `AWS_ROLE_ARN` to its own role. The subject of the ID token is `project_path:mygroup/myproject:ref_type:branch:ref:<branch>`. The `apply` job runs on the default branch (`$CI_DEFAULT_BRANCH`), so the branch in the apply role's trust policy must be that branch. The examples assume it is `main`; with another default branch the job starts and then fails at `sts:AssumeRoleWithWebIdentity`. The apply role's trust policy accepts only `project_path:mygroup/myproject:ref_type:branch:ref:main`. The plan role is read-only (plus read/write access to the state lock) and can accept any branch of the project. With one shared role, everyone who can push a branch could change `.gitlab-ci.yml` and apply with it: the protected environment protects the job, not the role.
 
 The IAM OIDC provider and the two trust policies. The condition keys are `gitlab.com:aud` and `gitlab.com:sub`; for a self-managed instance the prefix is the host name of the instance.
 
@@ -370,6 +370,7 @@ resource "aws_iam_role" "gitlab_apply" {
       Condition = {
         StringEquals = {
           "gitlab.com:aud" = "https://gitlab.com"
+          # The branch must be the project's default branch, which is what the apply job runs on
           "gitlab.com:sub" = "project_path:mygroup/myproject:ref_type:branch:ref:main"
         }
       }
