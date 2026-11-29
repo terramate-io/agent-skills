@@ -156,10 +156,17 @@ Prefer looking up the other workspace's resources with data sources, or reading 
 
 ```hcl
 # In the eks-cluster configuration: find the subnets created by the networking workspace
+data "aws_vpc" "main" {
+  filter {
+    name   = "tag:Name"
+    values = ["${var.project}-${var.environment}"]
+  }
+}
+
 data "aws_subnets" "private" {
   filter {
-    name   = "tag:Environment"
-    values = [var.environment]
+    name   = "vpc-id"
+    values = [data.aws_vpc.main.id]
   }
 
   filter {

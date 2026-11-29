@@ -57,10 +57,20 @@ data "aws_ami" "amazon_linux" {
   }
 }
 
-data "aws_subnets" "private" {
+data "aws_vpc" "main" {
   filter {
-    name   = "tag:Tier"
-    values = ["private"]
+    name   = "tag:Name"
+    values = ["production-vpc"]
+  }
+}
+
+# Exactly one subnet: the lookup fails if the arguments match none or several
+data "aws_subnet" "private_a" {
+  vpc_id            = data.aws_vpc.main.id
+  availability_zone = "${data.aws_region.current.region}a"
+
+  tags = {
+    Tier = "private"
   }
 }
 
@@ -73,7 +83,7 @@ locals {
 resource "aws_instance" "web" {
   ami           = data.aws_ami.amazon_linux.id
   instance_type = "t3.micro"
-  subnet_id     = data.aws_subnets.private.ids[0]
+  subnet_id     = data.aws_subnet.private_a.id
 }
 
 resource "aws_iam_role_policy" "app" {
@@ -166,6 +176,8 @@ Do not assign zones and CIDR blocks by position (`names[count.index]`, `cidrsubn
 
 ### Reference Existing Resources
 
+Scope every lookup to its VPC. A tag filter alone searches the whole account and region and can return subnets of another VPC. Where one result is needed, use the singular data source (`aws_subnet`, `aws_vpc`), which fails when the arguments match none or several. Do not pick an element of `aws_subnets.ids` by index: its position changes when subnets are added or removed, and the resource that uses it is then replaced.
+
 ```hcl
 # Look up an existing VPC by tag
 data "aws_vpc" "main" {
@@ -239,7 +251,7 @@ data "terraform_remote_state" "networking" {
 resource "aws_instance" "web" {
   ami           = data.aws_ami.amazon_linux.id
   instance_type = "t3.micro"
-  subnet_id     = data.terraform_remote_state.networking.outputs.private_subnet_ids[0]
+  subnet_id     = data.terraform_remote_state.networking.outputs.app_subnet_id
 }
 ```
 
