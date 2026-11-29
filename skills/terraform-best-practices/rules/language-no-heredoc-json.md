@@ -5,7 +5,7 @@
 
 ## Why It Matters
 
-HEREDOC strings for JSON, YAML, and IAM policies are error-prone, hard to validate, and don't benefit from Terraform's type checking. Use native functions and resources instead.
+A JSON or YAML document written as a heredoc string is opaque to Terraform: it is not parsed, not formatted by `terraform fmt`, and interpolated values are inserted without escaping. Build structured documents from HCL values with `jsonencode()`, `yamlencode()` or a data source such as `aws_iam_policy_document`.
 
 ## Incorrect
 
@@ -14,7 +14,7 @@ resource "aws_iam_role_policy" "lambda" {
   name = "lambda-policy"
   role = aws_iam_role.lambda.id
 
-  # HEREDOC JSON - hard to maintain, no validation
+  # Heredoc JSON: Terraform treats the document as an opaque string
   policy = <<-EOF
     {
       "Version": "2012-10-17",
@@ -32,12 +32,12 @@ resource "aws_iam_role_policy" "lambda" {
   EOF
 }
 
-resource "kubernetes_config_map" "config" {
+resource "kubernetes_config_map_v1" "config" {
   metadata {
     name = "app-config"
   }
 
-  # HEREDOC YAML - interpolation issues, no validation
+  # Heredoc YAML: indentation and quoting are left to the author
   data = {
     "config.yaml" = <<-EOF
       database:
@@ -51,16 +51,18 @@ resource "kubernetes_config_map" "config" {
 ```
 
 **Problems:**
-- No syntax validation until apply
-- Difficult to maintain complex structures
-- Interpolation can break JSON/YAML syntax
-- No IDE support for structure
+- Terraform does not parse the document. A syntax error is reported only if the provider validates that argument, otherwise by the remote API during apply or by the application that reads the file
+- Interpolated values are not escaped, so a quote, colon or newline in a variable breaks the document or changes its meaning
+- `terraform fmt` and editors cannot format or check the structure
+- Where the provider does not normalize the document (for example a ConfigMap value), whitespace changes in the string show up as resource changes in the plan
 
 ## Correct
 
 ### Use jsonencode() for JSON
 
 ```hcl
+data "aws_partition" "current" {}
+
 resource "aws_iam_role_policy" "lambda" {
   name = "lambda-policy"
   role = aws_iam_role.lambda.id
@@ -72,26 +74,28 @@ resource "aws_iam_role_policy" "lambda" {
         Effect = "Allow"
         Action = [
           "s3:GetObject",
-          "s3:PutObject"
+          "s3:PutObject",
         ]
-        Resource = "arn:aws:s3:::${var.bucket_name}/*"
+        Resource = "arn:${data.aws_partition.current.partition}:s3:::${var.bucket_name}/*"
       }
     ]
   })
 }
 ```
 
-### Use IAM Policy Document Resource
+### Use the IAM Policy Document Data Source
 
 ```hcl
+data "aws_partition" "current" {}
+
 data "aws_iam_policy_document" "lambda" {
   statement {
     effect = "Allow"
     actions = [
       "s3:GetObject",
-      "s3:PutObject"
+      "s3:PutObject",
     ]
-    resources = ["arn:aws:s3:::${var.bucket_name}/*"]
+    resources = ["arn:${data.aws_partition.current.partition}:s3:::${var.bucket_name}/*"]
   }
 
   statement {
@@ -99,7 +103,7 @@ data "aws_iam_policy_document" "lambda" {
     actions = [
       "logs:CreateLogGroup",
       "logs:CreateLogStream",
-      "logs:PutLogEvents"
+      "logs:PutLogEvents",
     ]
     resources = ["arn:aws:logs:*:*:*"]
   }
@@ -115,7 +119,7 @@ resource "aws_iam_role_policy" "lambda" {
 ### Use yamlencode() for YAML
 
 ```hcl
-resource "kubernetes_config_map" "config" {
+resource "kubernetes_config_map_v1" "config" {
   metadata {
     name = "app-config"
   }
@@ -134,21 +138,25 @@ resource "kubernetes_config_map" "config" {
 }
 ```
 
-### Use templatefile() for Complex Templates
+### Use templatefile() for Text Templates
 
-```hcl
-# templates/user-data.sh
+Keep longer scripts and configuration files in a separate template file. The recommended file name pattern is `*.tftpl`.
+
+```bash
 #!/bin/bash
+# templates/user-data.sh.tftpl
 echo "Environment: ${environment}"
 echo "Region: ${region}"
-apt-get update && apt-get install -y ${packages}
+dnf install -y ${packages}
+```
 
+```hcl
 # main.tf
 resource "aws_instance" "web" {
   ami           = var.ami_id
   instance_type = var.instance_type
 
-  user_data = templatefile("${path.module}/templates/user-data.sh", {
+  user_data = templatefile("${path.module}/templates/user-data.sh.tftpl", {
     environment = var.environment
     region      = var.region
     packages    = join(" ", var.packages)
@@ -156,12 +164,15 @@ resource "aws_instance" "web" {
 }
 ```
 
-## When HEREDOC is Acceptable
+In a template file `${...}` and `%{...}` are template sequences. Write `$${...}` and `%%{...}` to get a literal `${...}` or `%{...}`, for example for a shell variable expansion. To produce JSON or YAML from a template, call `jsonencode()` or `yamlencode()` inside the template instead of writing the syntax by hand.
 
-Use indented HEREDOC (`<<-EOT`) for:
-- Plain text descriptions
-- Shell scripts (when templatefile is overkill)
-- Multi-line strings without structure
+## Additional Context
+
+### When a Heredoc Is Acceptable
+
+Use an indented heredoc (`<<-EOT`) for multi-line text that has no structure to validate:
+- Plain text such as descriptions and usage instructions
+- Short shell scripts that do not justify a separate template file
 
 ```hcl
 resource "aws_sns_topic" "alerts" {
@@ -169,19 +180,24 @@ resource "aws_sns_topic" "alerts" {
 }
 
 output "usage_instructions" {
-  value = <<-EOT
+  description = "Instructions for subscribing to alerts"
+  value       = <<-EOT
     To subscribe to alerts:
     1. Go to the AWS Console
     2. Navigate to SNS
     3. Subscribe to topic: ${aws_sns_topic.alerts.arn}
   EOT
-  description = "Instructions for subscribing to alerts"
 }
 ```
+
+### Kubernetes Resource Names
+
+The Kubernetes provider marks the unversioned resource names as deprecated. Use `kubernetes_config_map_v1` in place of `kubernetes_config_map`.
 
 ## References
 
 - [jsonencode Function](https://developer.hashicorp.com/terraform/language/functions/jsonencode)
 - [yamlencode Function](https://developer.hashicorp.com/terraform/language/functions/yamlencode)
 - [templatefile Function](https://developer.hashicorp.com/terraform/language/functions/templatefile)
+- [Strings and Templates](https://developer.hashicorp.com/terraform/language/expressions/strings)
 - [aws_iam_policy_document](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document)

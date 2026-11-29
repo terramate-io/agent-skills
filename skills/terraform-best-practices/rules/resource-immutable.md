@@ -14,7 +14,7 @@ Immutable infrastructure replaces components rather than modifying them in-place
 resource "aws_instance" "web" {
   ami           = "ami-12345678"
   instance_type = "t3.micro"
-  
+
   # Deploy by SSHing in and running commands
   provisioner "remote-exec" {
     inline = [
@@ -45,7 +45,8 @@ resource "aws_instance" "web" {
 # Build immutable image with Packer
 # packer/web-server.pkr.hcl
 source "amazon-ebs" "web" {
-  ami_name      = "web-server-${timestamp()}"
+  # AMI names cannot contain colons, so format the timestamp
+  ami_name      = "web-server-${formatdate("YYYYMMDDhhmmss", timestamp())}"
   instance_type = "t3.micro"
   source_ami_filter {
     filters = {
@@ -59,7 +60,7 @@ source "amazon-ebs" "web" {
 
 build {
   sources = ["source.amazon-ebs.web"]
-  
+
   provisioner "shell" {
     inline = [
       "sudo apt-get update",
@@ -75,7 +76,7 @@ build {
 data "aws_ami" "web" {
   most_recent = true
   owners      = ["self"]
-  
+
   filter {
     name   = "name"
     values = ["web-server-*"]
@@ -86,21 +87,28 @@ resource "aws_launch_template" "web" {
   name_prefix   = "web-"
   image_id      = data.aws_ami.web.id
   instance_type = "t3.micro"
-  
+
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
+
   # No provisioners - image is already configured
 }
 
 resource "aws_autoscaling_group" "web" {
-  desired_capacity = 3
-  max_size         = 6
-  min_size         = 3
-  
+  desired_capacity    = 3
+  max_size            = 6
+  min_size            = 3
+  vpc_zone_identifier = var.private_subnet_ids
+
   launch_template {
-    id      = aws_launch_template.web.id
-    version = "$Latest"
+    id = aws_launch_template.web.id
+    # Reference latest_version, not "$Latest": the version number changes when
+    # the template changes, and that change starts the instance refresh
+    version = aws_launch_template.web.latest_version
   }
-  
-  # Rolling update - replace instances with new image
+
+  # Rolling replacement of instances when the launch template version changes
   instance_refresh {
     strategy = "Rolling"
     preferences {
@@ -110,31 +118,22 @@ resource "aws_autoscaling_group" "web" {
 }
 ```
 
+With `version = "$Latest"` the Auto Scaling group configuration does not change when the launch template changes, so no instance refresh starts and running instances keep the old image.
+
+`most_recent = true` selects whichever matching AMI is the latest at plan time. To control when a new image rolls out, pass the AMI ID as a variable instead of looking it up.
+
 ### Immutable with Containers
 
-```hcl
-# Build and push container image
-resource "null_resource" "docker_build" {
-  triggers = {
-    dockerfile_hash = filemd5("${path.module}/Dockerfile")
-    app_hash        = filemd5("${path.module}/app.py")
-  }
-  
-  provisioner "local-exec" {
-    command = <<-EOT
-      docker build -t ${var.ecr_repo}:${var.app_version} .
-      docker push ${var.ecr_repo}:${var.app_version}
-    EOT
-  }
-}
+Build and push the image in CI. Terraform only references the resulting tag or digest; it does not run `docker build` through a provisioner.
 
+```hcl
 # Deploy immutable container
 resource "aws_ecs_task_definition" "app" {
   family = "app"
-  
+
   container_definitions = jsonencode([{
     name  = "app"
-    image = "${var.ecr_repo}:${var.app_version}"  # Specific version, not :latest
+    image = "${var.ecr_repo}:${var.app_version}" # Specific version or digest, not :latest
     # ...
   }])
 }
@@ -144,10 +143,15 @@ resource "aws_ecs_service" "app" {
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.app.arn
   desired_count   = 3
-  
-  deployment_configuration {
-    maximum_percent         = 200
-    minimum_healthy_percent = 50
+
+  # Rolling deployment: start new tasks before stopping old ones
+  deployment_maximum_percent         = 200
+  deployment_minimum_healthy_percent = 100
+
+  # Roll back to the last working task definition if the deployment fails
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
   }
 }
 ```
@@ -156,20 +160,34 @@ resource "aws_ecs_service" "app" {
 
 ```hcl
 variable "active_color" {
+  type        = string
   description = "Currently active deployment (blue or green)"
   default     = "blue"
+
+  validation {
+    condition     = contains(["blue", "green"], var.active_color)
+    error_message = "active_color must be blue or green."
+  }
 }
 
 resource "aws_launch_template" "blue" {
   name_prefix = "blue-"
   image_id    = var.blue_ami_id
   # ...
+
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
 }
 
 resource "aws_launch_template" "green" {
   name_prefix = "green-"
   image_id    = var.green_ami_id
   # ...
+
+  metadata_options {
+    http_tokens = "required" # IMDSv2 only
+  }
 }
 
 resource "aws_lb_target_group" "blue" {
@@ -185,12 +203,12 @@ resource "aws_lb_target_group" "green" {
 # Switch traffic by changing active color
 resource "aws_lb_listener_rule" "app" {
   listener_arn = aws_lb_listener.front_end.arn
-  
+
   action {
     type             = "forward"
     target_group_arn = var.active_color == "blue" ? aws_lb_target_group.blue.arn : aws_lb_target_group.green.arn
   }
-  
+
   condition {
     path_pattern {
       values = ["/*"]
@@ -205,45 +223,46 @@ resource "aws_lb_listener_rule" "app" {
 resource "aws_instance" "web" {
   ami           = var.ami_id
   instance_type = "t3.micro"
-  
-  lifecycle {
-    # Create new instance before destroying old one
-    create_before_destroy = true
-    
-    # Force replacement when AMI changes
-    replace_triggered_by = [
-      null_resource.ami_version
-    ]
-  }
-}
+  user_data     = file("${path.module}/user-data.sh")
 
-# Trigger replacement on version change
-resource "null_resource" "ami_version" {
-  triggers = {
-    ami_id = var.ami_id
+  # Replace the instance when user data changes instead of a stop/start
+  user_data_replace_on_change = true
+
+  lifecycle {
+    # Create the new instance before destroying the old one
+    create_before_destroy = true
   }
 }
 ```
+
+Changing `ami` already replaces the instance, so it needs no extra trigger. `create_before_destroy` only changes the order of the two operations; moving traffic to the new instance still needs a load balancer or a DNS change.
 
 ### When Mutable is Acceptable
 
 Some resources are inherently stateful:
 
 ```hcl
-# Databases - use lifecycle rules, not replacement
+# Databases - protect and modify in place, do not replace
 resource "aws_db_instance" "main" {
-  identifier = "mydb"
+  identifier        = "mydb"
+  storage_encrypted = true
   # ...
-  
+
+  # RDS stores and rotates the master password in Secrets Manager,
+  # so no password appears in the configuration or in the state
+  manage_master_user_password = true
+  deletion_protection         = true
+
   lifecycle {
-    prevent_destroy = true  # Don't accidentally delete
-    ignore_changes  = [password]  # Manage outside Terraform
+    prevent_destroy = true # Don't accidentally delete
   }
 }
 
 # Use snapshots for "immutable-like" database updates
-resource "aws_db_instance" "main" {
-  snapshot_identifier = var.restore_from_snapshot  # Deploy from snapshot
+resource "aws_db_instance" "restored" {
+  identifier          = "mydb-restored"
+  snapshot_identifier = var.restore_from_snapshot # Deploy from snapshot
+  # ...
 }
 ```
 
@@ -259,5 +278,5 @@ resource "aws_db_instance" "main" {
 ## References
 
 - [HashiCorp Packer](https://developer.hashicorp.com/packer)
-- [Immutable Infrastructure](https://www.hashicorp.com/resources/what-is-mutable-vs-immutable-infrastructure)
+- [Immutable Server](https://martinfowler.com/bliki/ImmutableServer.html)
 - [Blue-Green Deployments](https://martinfowler.com/bliki/BlueGreenDeployment.html)

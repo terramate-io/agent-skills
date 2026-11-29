@@ -5,39 +5,49 @@
 
 ## Why It Matters
 
-Testing catches errors before they reach production. Different testing strategies validate different aspects of your Terraform code, from syntax to actual infrastructure behavior.
+Testing catches errors before they reach production. Each layer checks something different: formatting and syntax, known misconfigurations, the planned changes, and the behavior of the created infrastructure. The cheap layers run on every commit, the expensive ones less often.
 
 ## Incorrect
 
 ```bash
-# No testing - errors discovered in production
+# No testing: errors are found in production
 vim main.tf
 terraform apply -auto-approve
-# Hope it works!
 
-# Problems found after deployment:
+# Found after deployment:
 # - Syntax errors
 # - Security misconfigurations
 # - Missing resources
 # - Wrong configurations
 ```
 
+**Problem:** Nothing checks the change before `apply`, so every error is found in the running infrastructure.
+
 ## Correct
 
 ```bash
-# Multi-layer testing strategy
-terraform fmt -check        # Format check
-terraform validate          # Syntax validation
-tflint --recursive          # Static analysis
-tfsec .                     # Security scanning
-terraform plan -out=tfplan  # Plan review
-conftest test tfplan.json   # Policy checks
-terraform test              # Native tests (1.6+)
+# Layered checks, cheapest first
+terraform fmt -check -recursive                    # Formatting
+terraform init -backend=false
+terraform validate                                 # Syntax and references
+tflint --init                                      # Install the plugins named in .tflint.hcl
+# Static analysis in two passes (see `language-linting`)
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+tflint --config "$(pwd)/.tflint.hcl"
+trivy config --exit-code 1 --tf-vars prod.tfvars . # Misconfiguration scanning
+terraform test                                     # Native tests (Terraform 1.6 or later). Needs no credentials only if every test file uses mock_provider
+
+terraform init                                     # Needs backend access and credentials from here on
+terraform plan -var-file=prod.tfvars -out=tfplan   # Plan review
+terraform show -json tfplan > tfplan.json
+conftest test tfplan.json -p policy/               # Policy checks on the plan
 ```
 
-## Testing Pyramid
+## Additional Context
 
-```
+### Testing Pyramid
+
+```text
                     ┌─────────────┐
                     │ Integration │  Slowest, most confidence
                     │    Tests    │
@@ -46,161 +56,150 @@ terraform test              # Native tests (1.6+)
                    │  Plan Tests   │
                    └───────────────┘
                   ┌─────────────────┐
-                  │  Static Analysis │
+                  │ Static Analysis │
                   └─────────────────┘
                  ┌───────────────────┐
-                 │  Format & Validate │  Fastest, basic checks
+                 │ Format & Validate │  Fastest, basic checks
                  └───────────────────┘
 ```
 
-## Level 1: Format and Validate
+### Level 1: Format and Validate
 
 ```bash
-# Format check (fast, catches style issues)
+# Format check
 terraform fmt -check -recursive -diff
 
-# Validate syntax and configuration
+# Validate syntax and internal consistency
 terraform init -backend=false
 terraform validate
 ```
 
-### CI Pipeline
+### Level 2: Static Analysis
 
-```yaml
-jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
-      
-      - name: Format Check
-        run: terraform fmt -check -recursive
-        
-      - name: Validate
-        run: |
-          terraform init -backend=false
-          terraform validate
-```
-
-## Level 2: Static Analysis
-
-### tflint
-
-```hcl
-# .tflint.hcl
-config {
-  plugin_dir = "~/.tflint.d/plugins"
-}
-
-plugin "aws" {
-  enabled = true
-  version = "0.27.0"
-  source  = "github.com/terraform-linters/tflint-ruleset-aws"
-}
-
-rule "terraform_naming_convention" {
-  enabled = true
-}
-
-rule "terraform_documented_variables" {
-  enabled = true
-}
-```
+Use the `.tflint.hcl` from `language-linting`. That rule also explains the two passes.
 
 ```bash
 tflint --init
-tflint --recursive
+
+# Pass 1: every directory. With --recursive, the config file in the repository root must be passed as an absolute path
+tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+
+# Pass 2: the initialized root module, including the tag rule
+tflint --config "$(pwd)/.tflint.hcl"
 ```
 
-### Security Scanning
+Security scanners check the configuration against built-in rules:
 
 ```bash
-# tfsec - security focused
-tfsec .
+# Trivy: misconfiguration scanning (successor to tfsec).
+# --tf-vars passes the variable file of the environment (see `test-policy-as-code`)
+trivy config --exit-code 1 --tf-vars prod.tfvars .
 
-# checkov - compliance and security
+# Checkov: security and compliance checks
 checkov -d .
-
-# trivy - vulnerability scanning
-trivy config .
 ```
 
-### Example Output
+### Level 3: Plan Tests
+
+Plan tests assert on what Terraform intends to do. They create no resources. A plan against the real provider needs credentials and access to the state backend; native tests with mocked providers need neither.
+
+#### Policy Checks on the Plan JSON
 
 ```bash
-$ tfsec .
-Result: CRITICAL - Security group rule allows all traffic
-Resource: aws_security_group_rule.bad_rule
-Location: main.tf:15
-
-$ checkov -d .
-Passed checks: 45
-Failed checks: 3
-  - CKV_AWS_23: "Ensure every security group rule has a description"
-  - CKV_AWS_24: "Ensure no security group allows ingress from 0.0.0.0/0 to port 22"
-```
-
-## Level 3: Plan Tests
-
-### Terraform Plan Analysis
-
-```bash
-# Generate plan
-terraform plan -out=tfplan
-
-# Convert to JSON for analysis
+# Create the plan and convert it to JSON
+terraform plan -var-file=prod.tfvars -out=tfplan
 terraform show -json tfplan > tfplan.json
 
-# Analyze with custom scripts or tools
+# Evaluate the policies in policy/
+conftest test tfplan.json -p policy/
 ```
 
-### OPA/Conftest for Plan Validation
+Conftest 0.60 and later parses Rego v1 syntax (`deny contains msg if { ... }`) by default.
 
 ```rego
 # policy/terraform.rego
 package main
 
-# Deny resources without required tags
-deny[msg] {
-  resource := input.resource_changes[_]
-  not resource.change.after.tags.Environment
-  msg := sprintf("Resource %s missing required 'Environment' tag", [resource.address])
+# Managed resources that exist after the change (skips data sources and deletions)
+resources contains rc if {
+	some rc in input.resource_changes
+	rc.mode == "managed"
+	rc.change.after != null
 }
 
-# Deny overly permissive security groups
-deny[msg] {
-  resource := input.resource_changes[_]
-  resource.type == "aws_security_group_rule"
-  resource.change.after.cidr_blocks[_] == "0.0.0.0/0"
-  resource.change.after.from_port == 22
-  msg := sprintf("Security group %s allows SSH from anywhere", [resource.address])
+# Deny SSH from anywhere
+deny contains msg if {
+	some rc in resources
+	rc.type == "aws_vpc_security_group_ingress_rule"
+	rc.change.after.cidr_ipv4 == "0.0.0.0/0"
+	rc.change.after.from_port <= 22
+	rc.change.after.to_port >= 22
+	msg := sprintf("%s: allows SSH from 0.0.0.0/0", [rc.address])
 }
 ```
 
-```bash
-conftest test tfplan.json -p policy/
-```
+The `test-policy-as-code` rule has policies for tags and encryption.
 
-### Terraform Test (Native)
+#### Native Tests with `terraform test`
+
+`terraform test` runs the `run` blocks of the `*.tftest.hcl` files in the module directory and in its `tests/` directory. It covers one module directory: tests in `modules/<name>/tests/` run only when the command is started in `modules/<name>`. It requires Terraform 1.6 or later. OpenTofu 1.6 or later provides the same command as `tofu test`.
+
+- A `run` block without a `command` argument executes `command = apply`. With a real provider it creates the resources, and Terraform destroys them at the end of the test file. These runs need credentials and cost what the resources cost.
+- Terraform ignores `prevent_destroy` during this cleanup. OpenTofu does not: if a resource of the module has `prevent_destroy = true`, `tofu test` fails the cleanup, leaves all resources of that test file in place, writes their state to `errored_test.tfstate` and still exits 0. With OpenTofu, do not run apply tests with a real provider against a module that sets `prevent_destroy`, or fail the CI job when `errored_test.tfstate` exists after the run.
+- `command = plan` only creates a plan. Nothing is created. With a real provider the plan still needs credentials.
+- `mock_provider` replaces a provider with a mock that needs no credentials and creates nothing. `override_resource`, `override_data` and `override_module` replace single objects. Mocks and overrides require Terraform 1.7 or later, or OpenTofu 1.8 or later.
+- `expect_failures` lists objects (input variables, outputs, resources, data sources, check blocks) whose custom conditions are expected to fail. The run passes only if they do.
 
 ```hcl
 # tests/basic.tftest.hcl
-run "verify_vpc_created" {
+mock_provider "aws" {
+  # The mocked data source returns generated values, so set the ones the module
+  # indexes into or passes to an argument that the provider validates
+  mock_data "aws_availability_zones" {
+    defaults = {
+      names = ["us-east-1a", "us-east-1b", "us-east-1c"]
+    }
+  }
+}
+
+variables {
+  environment = "test"
+}
+
+run "vpc_cidr_and_tags" {
   command = plan
-  
+
   assert {
     condition     = aws_vpc.main.cidr_block == "10.0.0.0/16"
     error_message = "VPC CIDR block is incorrect"
   }
-}
 
-run "verify_tags" {
-  command = plan
-  
   assert {
     condition     = aws_vpc.main.tags["Environment"] == var.environment
     error_message = "Environment tag not set correctly"
+  }
+
+  assert {
+    condition     = length(aws_subnet.public) == 3
+    error_message = "Must have 3 public subnets"
+  }
+}
+
+run "rejects_unknown_environment" {
+  command = plan
+
+  variables {
+    environment = "sandbox"
+  }
+
+  expect_failures = [var.environment]
+}
+
+# No command argument: this run applies the configuration (against the mock, so nothing is created)
+run "outputs_after_apply" {
+  assert {
+    condition     = length(output.subnet_ids) == 3
+    error_message = "Expected three subnet IDs"
   }
 }
 ```
@@ -209,230 +208,331 @@ run "verify_tags" {
 terraform test
 ```
 
-## Testing Framework Decision Matrix
+In a `command = plan` run, Terraform leaves the computed attributes of mocked resources unknown, and a condition that reads one fails with `Unknown condition value`. Assert on computed attributes in an apply run. OpenTofu generates the mocked values during plan.
 
-Choose the right testing approach based on your needs:
-
-| Criteria | Native Tests (Terraform 1.6+) | Terratest (Go) |
-|----------|-------------------------------|----------------|
-| **Language** | HCL | Go |
-| **Setup complexity** | Low (built-in) | Medium (Go project setup) |
-| **Test speed** | Fast (no actual resources) | Slow (creates real resources) |
-| **Cost** | Free (plan-only) | Costs money (real resources) |
-| **Best for** | Plan validation, output checks | Integration testing, multi-step workflows |
-| **When to use** | Simple assertions, plan validation | Complex scenarios, cross-resource validation |
-
-### Decision Flow
-
-```
-Start: Need to test Terraform code?
-│
-├─ Can test with plan output? (no real resources needed)
-│  │
-│  ├─ Yes → Use Native Tests (terraform test)
-│  │   └─ Fast, free, built-in
-│  │
-│  └─ No → Need actual resources?
-│      │
-│      ├─ Yes → Use Terratest
-│      │   └─ Creates real resources, validates behavior
-│      │
-│      └─ No → Use Static Analysis
-│          └─ tflint, tfsec, checkov
-```
-
-### When to Use Native Tests
+In Terraform 1.11 or later, `override_during = plan` makes the values of `mock_resource` defaults and of `override_resource`, `override_data` and `override_module` blocks available during plan. Set it in the `mock_provider` block or in the override block. OpenTofu rejects the argument with `Unsupported argument`.
 
 ```hcl
-# Use native tests for:
-# - Plan validation
-# - Output value checks
-# - Variable validation
-# - Resource attribute verification
+mock_provider "aws" {
+  override_during = plan # Terraform only
 
-# tests/module.tftest.hcl
-run "verify_outputs" {
-  command = plan
-  
-  assert {
-    condition     = aws_vpc.main.cidr_block == "10.0.0.0/16"
-    error_message = "VPC CIDR must be 10.0.0.0/16"
-  }
-  
-  assert {
-    condition     = length(aws_subnet.public) == 3
-    error_message = "Must have 3 public subnets"
+  mock_resource "aws_s3_bucket" {
+    defaults = {
+      arn = "arn:aws:s3:::example-test-bucket"
+    }
   }
 }
 ```
 
-### When to Use Terratest
+A mocked provider still runs the provider's argument validation. The generated values are random strings, and computed lists, sets and nested blocks are empty. A plan or apply against the mock then fails with errors such as `"assume_role_policy" contains an invalid JSON policy` or `"iam_instance_profile.0.arn" (zgyj5ybk) is an invalid ARN: arn: invalid prefix`. Set these values with `mock_data` or `mock_resource` defaults, or with `override_data` or `override_resource`:
 
-```go
-// Use Terratest for:
-// - Actual resource creation and validation
-// - Multi-step workflows
-// - Cross-resource integration
-// - End-to-end testing
+- the `json` attribute of every `aws_iam_policy_document` data source (a valid JSON policy)
+- every ARN or prefixed ID that is passed to another resource (`arn:aws:...`, `lt-...`)
+- every computed collection that the configuration indexes or checks in a postcondition, for example `master_user_secret` of `aws_db_instance`
 
-func TestVpcWithEksIntegration(t *testing.T) {
-    terraformOptions := terraform.WithDefaultRetryableErrors(t, &terraform.Options{
-        TerraformDir: "./fixtures/vpc-eks",
-    })
-    
-    defer terraform.Destroy(t, terraformOptions)
-    terraform.InitAndApply(t, terraformOptions)
-    
-    // Verify actual AWS resources exist
-    vpcId := terraform.Output(t, terraformOptions, "vpc_id")
-    aws.GetVpcById(t, vpcId, "us-east-1")
-    
-    // Test EKS cluster can access VPC
-    clusterName := terraform.Output(t, terraformOptions, "cluster_name")
-    aws.GetEksCluster(t, clusterName, "us-east-1")
+```hcl
+mock_provider "aws" {
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+
+  mock_resource "aws_iam_instance_profile" {
+    defaults = {
+      arn = "arn:aws:iam::123456789012:instance-profile/app"
+    }
+  }
 }
 ```
 
-## Level 4: Integration Tests
+### Level 4: Integration Tests
 
-### Terratest (Go)
+Integration tests create real resources and check their behavior.
+
+#### Native Tests with `command = apply`
+
+A `run` block without `command = plan` and without `mock_provider` applies the module with the real provider. Use this to test a single module end to end when the assertions can be written against resource attributes, outputs and data sources.
+
+#### Terratest (Go)
+
+Use Terratest when the check happens outside Terraform: an HTTP request against a deployed endpoint, an SSH command, a cloud API call, or a workflow that involves several tools.
+
+Terratest 2 requires Go 1.26 or later. Each package is a Go module of its own with a `/v2` import path, and every function takes a `context.Context`: `InitAndApplyContext`, `DestroyContext`, `OutputContext`. The functions without `Context` in their name, such as `InitAndApply` and `Destroy`, do not exist in v2.
+
+```bash
+cd test
+go mod init example.com/vpc/test
+go get github.com/gruntwork-io/terratest/modules/terraform/v2 \
+  github.com/gruntwork-io/terratest/modules/aws/v2 \
+  github.com/stretchr/testify
+```
 
 ```go
 // test/vpc_test.go
 package test
 
 import (
-    "testing"
-    "github.com/gruntwork-io/terratest/modules/terraform"
-    "github.com/stretchr/testify/assert"
+	"testing"
+
+	"github.com/gruntwork-io/terratest/modules/aws/v2"
+	"github.com/gruntwork-io/terratest/modules/terraform/v2"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestVpcModule(t *testing.T) {
-    t.Parallel()
+	t.Parallel()
 
-    terraformOptions := terraform.WithDefaultRetryableErrors(t, &terraform.Options{
-        TerraformDir: "./fixtures/vpc",  // Path to test fixture
-        Vars: map[string]interface{}{
-            "vpc_cidr":    "10.0.0.0/16",
-            "environment": "test",
-        },
-    })
+	ctx := t.Context()
+	awsRegion := "us-east-1"
 
-    // Clean up after test
-    defer terraform.Destroy(t, terraformOptions)
+	terraformOptions := terraform.WithDefaultRetryableErrors(t, &terraform.Options{
+		TerraformDir: "./fixtures/vpc", // Root module that calls the module under test
+		Vars: map[string]any{
+			"vpc_cidr":    "10.0.0.0/16",
+			"environment": "test",
+		},
+		EnvVars: map[string]string{
+			"AWS_DEFAULT_REGION": awsRegion,
+		},
+	})
 
-    // Deploy infrastructure
-    terraform.InitAndApply(t, terraformOptions)
+	// Destroy the resources when the test function returns
+	defer terraform.DestroyContext(t, ctx, terraformOptions)
 
-    // Validate outputs
-    vpcId := terraform.Output(t, terraformOptions, "vpc_id")
-    assert.NotEmpty(t, vpcId)
+	// Run terraform init and terraform apply
+	terraform.InitAndApplyContext(t, ctx, terraformOptions)
 
-    // Verify actual AWS resources
-    // ... additional AWS SDK calls to verify infrastructure
+	// Check outputs
+	vpcID := terraform.OutputContext(t, ctx, terraformOptions, "vpc_id")
+	assert.NotEmpty(t, vpcID)
+
+	subnetIDs := terraform.OutputListContext(t, ctx, terraformOptions, "subnet_ids")
+	assert.Len(t, subnetIDs, 3)
+
+	// Check the VPC through the AWS API
+	vpc := aws.GetVpcByIDContext(t, ctx, vpcID, awsRegion)
+	assert.Equal(t, "10.0.0.0/16", *vpc.CidrBlock)
 }
 ```
 
-### Test Fixtures
+`t.Context()` is canceled before functions registered with `t.Cleanup` run. Register the destroy call with `defer`, as above, or pass a separate context to a cleanup function.
+
+The test applies a fixture, a small root module that calls the module under test:
 
 ```hcl
-# Test fixture that uses the module under test
+# test/fixtures/vpc/main.tf
+variable "vpc_cidr" {
+  type        = string
+  description = "CIDR block of the test VPC"
+}
+
+variable "environment" {
+  type        = string
+  description = "Environment name used in resource names and tags"
+}
+
 module "vpc" {
-  source = "../../"  # Reference to module being tested
-  
-  vpc_cidr    = "10.0.0.0/16"
-  environment = "test"
-  
-  # Test-specific configuration
-  enable_nat_gateway = false
+  source = "../../../" # The module under test, three levels above test/fixtures/vpc
+
+  vpc_cidr    = var.vpc_cidr
+  environment = var.environment
 }
 
 output "vpc_id" {
-  value = module.vpc.vpc_id
+  description = "ID of the VPC created by the module under test"
+  value       = module.vpc.vpc_id
+}
+
+output "subnet_ids" {
+  description = "IDs of the subnets created by the module under test"
+  value       = module.vpc.subnet_ids
 }
 ```
 
-## Test Strategy by Environment
+```bash
+cd test
+go test -v -timeout 30m
+```
+
+### Choosing Between Native Tests and Terratest
+
+| Criteria | Native tests (`terraform test`) | Terratest (Go) |
+|----------|---------------------------------|----------------|
+| **Language** | HCL | Go |
+| **Setup** | Built in | Go module and test fixtures |
+| **Speed** | `command = plan` runs and mocked runs take seconds; `apply` runs take as long as the resources need | Creates real resources in every test |
+| **Cost** | None with `command = plan` or `mock_provider`; `apply` runs cost what the resources cost | Costs what the resources cost |
+| **Best for** | Unit tests (plan, mocks) and integration tests of a single module | Checks outside Terraform and multi-step workflows |
+
+```text
+What does the test need?
+│
+├─ Values known at plan time, or mocked values
+│  └─ Native tests with command = plan or mock_provider
+│
+├─ Real resources of one module, asserted through attributes and outputs
+│  └─ Native tests with command = apply
+│
+└─ Checks outside Terraform (HTTP, SSH, cloud API calls, several tools)
+   └─ Terratest
+```
+
+### Test Strategy by Stage
 
 | Stage | Tests | When |
 |-------|-------|------|
-| Local | Format, Validate | Before commit |
-| PR | Static analysis, Plan tests | On pull request |
+| Local | Format, validate, native tests with plan or mocks | Before commit |
+| PR | Static analysis, security scanning, plan and policy checks | On pull request |
 | Staging | Integration tests | After merge |
-| Prod | Smoke tests, Drift detection | After deploy |
+| Prod | Smoke tests, drift detection | After deploy |
 
-## CI/CD Pipeline Example
+### CI/CD Pipeline Example
 
 ```yaml
+# .github/workflows/terraform-ci.yml
 name: Terraform CI
 
 on:
   pull_request:
-    paths: ['**.tf']
   push:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
-      
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.2
+
       - name: Format
         run: terraform fmt -check -recursive
-        
+
       - name: Validate
         run: |
           terraform init -backend=false
           terraform validate
 
+      - uses: terraform-linters/setup-tflint@v6
+        with:
+          tflint_version: v0.66.0
+
+      - name: TFLint
+        run: |
+          tflint --init
+          tflint --recursive --config "$(pwd)/.tflint.hcl" --call-module-type=local --disable-rule=aws_resource_missing_tags
+          tflint --config "$(pwd)/.tflint.hcl"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # Runs without credentials only if every test file uses mock_provider.
+      # command = plan with the real provider still needs credentials.
+      # terraform test covers one module directory: repeat it for every module that has tests.
+      - name: Native Tests
+        run: |
+          terraform test
+          for dir in modules/*/; do
+            if [ -d "${dir}tests" ]; then
+              terraform -chdir="$dir" init -backend=false -input=false
+              terraform -chdir="$dir" test
+            fi
+          done
+
   security:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      
-      - name: tfsec
-        uses: aquasecurity/tfsec-action@v1.0.0
-        
-      - name: checkov
-        uses: bridgecrewio/checkov-action@master
+      - uses: actions/checkout@v7
+
+      - name: Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          version: v0.76.2 # Trivy release that the action installs
+          scan-ref: .
+          tf-vars: prod.tfvars
+          exit-code: '1'
+
+      - name: Checkov
+        uses: bridgecrewio/checkov-action@v12
         with:
           directory: .
+          framework: terraform
 
   plan:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      id-token: write # OIDC token for configure-aws-credentials
+    env:
+      CONFTEST_VERSION: 0.71.1
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
-      
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/terraform-plan
+          aws-region: us-east-1
+
       - name: Plan
         run: |
-          terraform init
-          terraform plan -out=tfplan
-          
-      - name: Policy Check
-        run: |
+          terraform init -input=false
+          terraform plan -input=false -var-file=prod.tfvars -out=tfplan
           terraform show -json tfplan > tfplan.json
-          conftest test tfplan.json -p policy/
+
+      - name: Install Conftest
+        run: |
+          curl -sSLO "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          tar xzf "conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" conftest
+          sudo install conftest /usr/local/bin/
+
+      - name: Policy Check
+        run: conftest test tfplan.json -p policy/
 
   integration:
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write # OIDC token for configure-aws-credentials
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v4
-      
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: test/go.mod
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/terraform-integration-test
+          aws-region: us-east-1
+
       - name: Integration Tests
-        run: |
-          cd test
-          go test -v -timeout 30m
+        working-directory: test
+        run: go test -v -timeout 30m
 ```
 
-## Quick Reference: Testing Decision Tree
+`conftest`, `tflint`, `trivy` and `checkov` are not preinstalled on GitHub-hosted runners. The workflow installs each of them or runs it through an action.
 
-```
+### Quick Reference: Testing Decision Tree
+
+```text
 ┌─────────────────────────────────────┐
 │  What do you need to test?          │
 └─────────────────────────────────────┘
@@ -441,116 +541,130 @@ jobs:
               │  └─→ terraform fmt, terraform validate
               │
               ├─ Security/Compliance?
-              │  └─→ tfsec, checkov, trivy
+              │  └─→ trivy config, checkov
               │
-              ├─ Plan Output Validation?
-              │  └─→ terraform test (native)
+              ├─ Module logic without real resources?
+              │  └─→ terraform test with command = plan or mock_provider
               │
-              ├─ Actual Resource Behavior?
+              ├─ Real resources of one module?
+              │  └─→ terraform test with command = apply
+              │
+              ├─ Behavior outside Terraform?
               │  └─→ Terratest (Go)
               │
               └─ Policy Enforcement?
-                 └─→ conftest, OPA, Sentinel
+                 └─→ conftest (OPA), Sentinel
 ```
 
-## Testing Checklist
-
-Use this checklist when setting up testing for your Terraform code:
+### Testing Checklist
 
 - [ ] Format check (`terraform fmt -check`)
 - [ ] Syntax validation (`terraform validate`)
 - [ ] Static analysis (`tflint`)
-- [ ] Security scanning (`tfsec`, `checkov`)
+- [ ] Security scanning (`trivy config`, `checkov`)
 - [ ] Plan generation (`terraform plan`)
-- [ ] Policy checks (`conftest`, OPA)
-- [ ] Native tests (`terraform test`) - if Terraform 1.6+
-- [ ] Integration tests (Terratest) - if needed
+- [ ] Policy checks (`conftest`)
+- [ ] Native tests (`terraform test`), Terraform 1.6 or later
+- [ ] Integration tests (native `apply` runs or Terratest), if needed
 - [ ] CI/CD integration
 - [ ] Pre-commit hooks
 
-## Common Testing Patterns
+### Common Testing Patterns
 
-### Pattern 1: Simple Module (Native Tests)
+#### Pattern 1: Unit Test of a Simple Module
 
 ```hcl
 # modules/s3-bucket/tests/basic.tftest.hcl
-run "verify_bucket_created" {
+mock_provider "aws" {}
+
+variables {
+  bucket_name = "example-test-bucket"
+}
+
+run "bucket_name_and_versioning" {
   command = plan
-  
+
   assert {
     condition     = aws_s3_bucket.main.bucket == var.bucket_name
     error_message = "Bucket name mismatch"
   }
-  
+
   assert {
-    condition     = aws_s3_bucket_versioning.main.enabled == true
+    condition     = aws_s3_bucket_versioning.main.versioning_configuration[0].status == "Enabled"
     error_message = "Versioning must be enabled"
   }
 }
 ```
 
-### Pattern 2: Complex Integration (Terratest)
-
-```go
-// test/integration_test.go
-func TestVpcWithSubnets(t *testing.T) {
-    terraformOptions := terraform.WithDefaultRetryableErrors(t, &terraform.Options{
-        TerraformDir: "./fixtures/vpc",
-        Vars: map[string]interface{}{
-            "vpc_cidr": "10.0.0.0/16",
-        },
-    })
-    
-    defer terraform.Destroy(t, terraformOptions)
-    terraform.InitAndApply(t, terraformOptions)
-    
-    // Verify VPC exists
-    vpcId := terraform.Output(t, terraformOptions, "vpc_id")
-    vpc := aws.GetVpcById(t, vpcId, "us-east-1")
-    assert.Equal(t, "10.0.0.0/16", *vpc.CidrBlock)
-    
-    // Verify subnets
-    subnetIds := terraform.OutputList(t, terraformOptions, "subnet_ids")
-    assert.Len(t, subnetIds, 3)
-}
-```
-
-### Pattern 3: Multi-Environment Testing
+#### Pattern 2: Same Module, Different Inputs
 
 ```hcl
-# Test with different variable sets
+# tests/environments.tftest.hcl
+mock_provider "aws" {}
+
 run "dev_environment" {
   command = plan
+
   variables {
-    environment = "dev"
+    environment    = "dev"
     instance_count = 1
   }
-  
+
   assert {
-    condition     = aws_instance.web.count == 1
+    condition     = length(aws_instance.web) == 1
     error_message = "Dev should have 1 instance"
   }
 }
 
 run "prod_environment" {
   command = plan
+
   variables {
-    environment = "prod"
+    environment    = "prod"
     instance_count = 3
   }
-  
+
   assert {
-    condition     = aws_instance.web.count == 3
+    condition     = length(aws_instance.web) == 3
     error_message = "Prod should have 3 instances"
+  }
+}
+```
+
+#### Pattern 3: Realistic Values for Computed Attributes
+
+A mocked provider generates random strings for computed attributes. `override_resource` sets the values a test depends on.
+
+```hcl
+# modules/s3-bucket/tests/override.tftest.hcl
+mock_provider "aws" {}
+
+variables {
+  bucket_name = "example-test-bucket"
+}
+
+override_resource {
+  target = aws_s3_bucket.main
+  values = {
+    arn = "arn:aws:s3:::example-test-bucket"
+  }
+}
+
+# No command argument: the run applies against the mock, so the override is in effect
+run "bucket_arn_output" {
+  assert {
+    condition     = output.bucket_arn == "arn:aws:s3:::example-test-bucket"
+    error_message = "bucket_arn output does not expose the bucket ARN"
   }
 }
 ```
 
 ## References
 
-- [Terraform Test](https://developer.hashicorp.com/terraform/language/tests)
+- [Terraform Tests](https://developer.hashicorp.com/terraform/language/tests)
+- [Terraform Test Mocking](https://developer.hashicorp.com/terraform/language/tests/mocking)
+- [OpenTofu: tofu test](https://opentofu.org/docs/cli/commands/test/)
 - [Terratest](https://terratest.gruntwork.io/)
-- [tfsec](https://github.com/aquasecurity/tfsec)
+- [Trivy Misconfiguration Scanning](https://trivy.dev/docs/latest/scanner/misconfiguration/)
 - [Checkov](https://www.checkov.io/)
 - [Conftest](https://www.conftest.dev/)
-- [Testing Best Practices](https://developer.hashicorp.com/terraform/language/tests/best-practices)

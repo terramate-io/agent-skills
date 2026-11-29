@@ -5,7 +5,7 @@
 
 ## Why It Matters
 
-Variables without descriptions make modules difficult to use. Descriptions serve as inline documentation and appear in generated docs, `terraform plan` output, and IDE tooltips.
+Variables without descriptions make modules difficult to use. Descriptions serve as inline documentation and appear in generated docs, the interactive prompt for unset variables, and IDE tooltips.
 
 ## Incorrect
 
@@ -30,10 +30,11 @@ variable "enable_monitoring" {
 ## Correct
 
 ```hcl
+# Argument order from the Terraform style guide: type, description, default
 variable "instance_type" {
   type        = string
-  default     = "t3.micro"
   description = "EC2 instance type for the web servers. See https://aws.amazon.com/ec2/instance-types/"
+  default     = "t3.micro"
 }
 
 variable "vpc_cidr" {
@@ -43,8 +44,8 @@ variable "vpc_cidr" {
 
 variable "enable_monitoring" {
   type        = bool
-  default     = true
   description = "Enable detailed CloudWatch monitoring for EC2 instances."
+  default     = true
 }
 ```
 
@@ -58,8 +59,8 @@ When wrapping provider resources, use the same descriptions as the upstream prov
 # From AWS provider docs for aws_instance
 variable "associate_public_ip_address" {
   type        = bool
-  default     = false
   description = "Whether to associate a public IP address with an instance in a VPC."
+  default     = false
 }
 ```
 
@@ -68,9 +69,9 @@ variable "associate_public_ip_address" {
 ```hcl
 variable "retention_days" {
   type        = number
-  default     = 30
   description = "Number of days to retain logs. Must be between 1 and 365."
-  
+  default     = 30
+
   validation {
     condition     = var.retention_days >= 1 && var.retention_days <= 365
     error_message = "Retention days must be between 1 and 365."
@@ -83,18 +84,20 @@ variable "retention_days" {
 ```hcl
 variable "tags" {
   type        = map(string)
-  default     = {}
   description = "Additional tags to apply to all resources. Merged with default tags."
+  default     = {}
 }
 
 variable "subnet_ids" {
   type        = list(string)
-  default     = null
   description = "List of subnet IDs. If not provided, subnets are created automatically."
+  default     = null
 }
 ```
 
+Descriptions must be literal strings. References and interpolation (`${...}`) are not allowed in `description`.
+
 ## References
 
-- [Input Variables](https://developer.hashicorp.com/terraform/language/values/variables)
+- [Variable Block: description](https://developer.hashicorp.com/terraform/language/block/variable#description)
 - [Terraform Style Guide](https://developer.hashicorp.com/terraform/language/style)

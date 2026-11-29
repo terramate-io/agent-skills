@@ -30,66 +30,91 @@ resource "aws_lambda_function" "func" {
 **Problems:**
 - Inconsistent casing (snake_case, PascalCase, mixed)
 - Generic names don't convey purpose
-- Resource names don't match cloud resource names
+- Cloud resource names (`mycompany-stuff`, `DoTheThing`) follow no pattern
 
 ## Correct
 
 ```hcl
-# Terraform resource names: snake_case, descriptive
+# Terraform resource names: snake_case, descriptive, without the resource type
 resource "aws_instance" "web_server" {
+  # ...
+
   tags = {
-    Name = "prod-web-server-001"  # Cloud name: environment-purpose-number
+    Name = "myapp-prod-web-server-001" # Cloud name: project-environment-purpose-instance
   }
 }
 
 resource "aws_s3_bucket" "application_data" {
-  bucket = "acme-prod-application-data-us-east-1"  # org-env-purpose-region
+  bucket = "myapp-prod-application-data-us-east-1" # project-environment-purpose-region
 }
 
 resource "aws_lambda_function" "order_processor" {
-  function_name = "prod-order-processor"
+  function_name = "myapp-prod-order-processor"
+  # ...
 }
 
-resource "aws_security_group" "web_server_sg" {
-  name        = "prod-web-server-sg"
+resource "aws_security_group" "web_server" {
+  name        = "myapp-prod-web-server"
   description = "Security group for production web servers"
 }
 ```
 
+Do not repeat the resource type in the Terraform name (`web_server`, not `web_server_sg`): the resource address `aws_security_group.web_server` already contains it.
+
 ## Recommended Naming Pattern
 
-```
-{org}-{environment}-{purpose}-{region}-{instance}
+```text
+{project}-{environment}-{purpose}-{region}-{instance}
 ```
 
 | Component | Examples | Required |
 |-----------|----------|----------|
-| org | acme, myco | Optional |
+| project | myapp, billing | Yes |
 | environment | prod, staging, dev | Yes |
 | purpose | web, api, db, cache | Yes |
 | region | use1, usw2, euw1 | Situational |
 | instance | 001, blue, primary | Situational |
 
+The other rules of this skill use the same prefix, `"${var.project}-${var.environment}"`. For names that must be globally unique, such as S3 bucket names, put an organization prefix in front (`acme-myapp-prod-logs-us-east-1`).
+
 ## Terraform Resource Names
 
 ```hcl
 # Use snake_case for Terraform names
-resource "aws_vpc" "main" {}              # Simple, single VPC
-resource "aws_vpc" "application" {}        # Descriptive purpose
-resource "aws_subnet" "public_a" {}        # Include zone/purpose
-resource "aws_subnet" "private_database" {}
+resource "aws_vpc" "main" {
+  # Simple name for a single VPC
+  # ...
+}
 
-# Avoid
-resource "aws_vpc" "VPC" {}               # Redundant, poor casing
-resource "aws_subnet" "subnet1" {}         # Non-descriptive
+resource "aws_vpc" "application" {
+  # Descriptive purpose
+  # ...
+}
+
+resource "aws_subnet" "public_a" {
+  # Include zone/purpose
+  # ...
+}
+
+resource "aws_subnet" "private_database" {
+  # ...
+}
 ```
+
+Avoid these names:
+
+| Name | Problem |
+|------|---------|
+| `aws_vpc.VPC` | Repeats the resource type, not snake_case |
+| `aws_subnet.subnet1` | Repeats the resource type, does not describe the purpose |
+| `aws_security_group.web_server_sg` | Repeats the resource type as a suffix |
 
 ## Using Locals for Consistency
 
 ```hcl
 locals {
-  name_prefix = "${var.org}-${var.environment}"
-  
+  name_prefix = "${var.project}-${var.environment}"
+
   common_tags = {
     Environment = var.environment
     Project     = var.project
@@ -98,18 +123,22 @@ locals {
 }
 
 resource "aws_instance" "web" {
+  # ...
+
   tags = merge(local.common_tags, {
     Name = "${local.name_prefix}-web-server"
   })
 }
 
 resource "aws_s3_bucket" "logs" {
-  bucket = "${local.name_prefix}-logs-${data.aws_region.current.name}"
+  bucket = "${local.name_prefix}-logs-${data.aws_region.current.region}"
   tags   = local.common_tags
 }
 ```
 
+`data.aws_region.current.region` requires AWS provider 6.0 or later; the `name` attribute it replaces is deprecated. For tags that apply to every resource, prefer the provider `default_tags` block described in `resource-tagging`.
+
 ## References
 
-- [AWS Tagging Best Practices](https://docs.aws.amazon.com/general/latest/gr/aws_tagging.html)
+- [Tagging AWS Resources](https://docs.aws.amazon.com/tag-editor/latest/userguide/tagging.html)
 - [Terraform Style Guide](https://developer.hashicorp.com/terraform/language/style)
